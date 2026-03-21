@@ -18,24 +18,19 @@ function ensureDb(dbPath: string): void {
   }
 }
 
-let _readDb: Database.Database | null = null;
-let _writeDb: Database.Database | null = null;
+let _db: Database.Database | null = null;
 
 function getDb() {
-  if (!_readDb) {
+  if (!_db) {
     ensureDb(DB_PATH);
-    _readDb = new Database(DB_PATH, { readonly: true });
+    _db = new Database(DB_PATH);
+    _db.pragma("journal_mode = WAL");
   }
-  return _readDb;
+  return _db;
 }
 
 export function getWriteDb() {
-  if (!_writeDb) {
-    ensureDb(DB_PATH);
-    _writeDb = new Database(DB_PATH);
-    _writeDb.pragma("journal_mode = WAL");
-  }
-  return _writeDb;
+  return getDb();
 }
 
 export type RecordRow = {
