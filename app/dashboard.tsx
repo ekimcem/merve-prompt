@@ -709,6 +709,7 @@ export function Dashboard({ records, essayTask, essays }: { records: RecordRow[]
   const [, startTransition] = useTransition();
 
   const allTags = useMemo(() => collectTags(records), [records]);
+  const essayMap = useMemo(() => new Map(essays.map((e) => [e.id, e])), [essays]);
 
   const filtered = useMemo(() => {
     let rows = records;
@@ -795,7 +796,7 @@ export function Dashboard({ records, essayTask, essays }: { records: RecordRow[]
               <option value="">All essays</option>
               <option value="__none">No essay (legacy)</option>
               {essays.map((e) => (
-                <option key={e.id} value={e.id}>{e.title}</option>
+                <option key={e.id} value={e.id}>{e.title} — {e.question.slice(0, 40)}…</option>
               ))}
             </select>
             <button
@@ -904,9 +905,16 @@ export function Dashboard({ records, essayTask, essays }: { records: RecordRow[]
                     {r.parts_index ?? r.id}
                   </span>
                   <TagBadge tag={r.prompt_tag} />
-                  <span className="min-w-0 flex-1 truncate text-[11px] text-zinc-600">
-                    {r.parts_prompt?.slice(0, 50) ?? "—"}
-                  </span>
+                  <div className="min-w-0 flex-1">
+                    <span className="block truncate text-[11px] text-zinc-600">
+                      {r.parts_prompt?.slice(0, 50) ?? "—"}
+                    </span>
+                    {r.essay_id && essayMap.has(r.essay_id) && (
+                      <span className="block truncate text-[9px] text-zinc-350 leading-tight">
+                        {essayMap.get(r.essay_id)!.title}
+                      </span>
+                    )}
+                  </div>
                   {r.notes && <span className="shrink-0 w-1.5 h-1.5 rounded-full bg-blue-400" title="Has note" />}
                   <ScorePill pct={p} />
                 </button>
