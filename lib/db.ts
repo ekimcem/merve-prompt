@@ -51,7 +51,7 @@ export async function getAllRecords(): Promise<RecordRow[]> {
   await ensureSchema();
   const rows = await sql`
     SELECT
-      id, created_at, parts_index, parts_prompt, prompt_tag, output,
+      id, created_at::text, parts_index, parts_prompt, prompt_tag, output,
       alignment_covered, alignment_missing, alignment_extra,
       alignment_count_covered, alignment_count_missing, alignment_count_extra,
       alignment_error
