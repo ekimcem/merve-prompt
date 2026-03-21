@@ -1,38 +1,34 @@
-import Database from "better-sqlite3";
-import { readFileSync, existsSync, mkdirSync } from "node:fs";
+import postgres from "postgres";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 
 const DATA_DIR = path.resolve(process.cwd(), "data");
-const DB_PATH = process.env.DATABASE_PATH || path.join(DATA_DIR, "local.db");
 
-function ensureDb(dbPath: string): void {
-  const dir = path.dirname(dbPath);
-  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+const sql = postgres(process.env.DATABASE_URL!, {
+  max: 10,
+  idle_timeout: 20,
+  connect_timeout: 10,
+});
 
-  if (!existsSync(dbPath)) {
-    const schemaPath = path.join(DATA_DIR, "schema.sql");
-    const db = new Database(dbPath);
-    if (existsSync(schemaPath)) {
-      db.exec(readFileSync(schemaPath, "utf-8"));
-    }
-    db.pragma("journal_mode = WAL");
-    db.close();
-  }
-}
-
-let _db: Database.Database | null = null;
-
-function getDb() {
-  if (!_db) {
-    ensureDb(DB_PATH);
-    _db = new Database(DB_PATH);
-    _db.pragma("journal_mode = WAL");
-  }
-  return _db;
-}
-
-export function getWriteDb() {
-  return getDb();
+export async function ensureSchema() {
+  await sql`
+    CREATE TABLE IF NOT EXISTS records (
+      id SERIAL PRIMARY KEY,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      prompt TEXT NOT NULL,
+      output TEXT NOT NULL,
+      parts_index INTEGER,
+      parts_prompt TEXT,
+      prompt_tag TEXT,
+      alignment_covered TEXT,
+      alignment_missing TEXT,
+      alignment_extra TEXT,
+      alignment_count_covered INTEGER,
+      alignment_count_missing INTEGER,
+      alignment_count_extra INTEGER,
+      alignment_error TEXT
+    )
+  `;
 }
 
 export type RecordRow = {
@@ -51,19 +47,18 @@ export type RecordRow = {
   alignment_error: string | null;
 };
 
-export function getAllRecords(): RecordRow[] {
-  const db = getDb();
-  return db
-    .prepare(
-      `SELECT
-        id, created_at, parts_index, parts_prompt, prompt_tag, output,
-        alignment_covered, alignment_missing, alignment_extra,
-        alignment_count_covered, alignment_count_missing, alignment_count_extra,
-        alignment_error
-      FROM records
-      ORDER BY parts_index ASC, id ASC`,
-    )
-    .all() as RecordRow[];
+export async function getAllRecords(): Promise<RecordRow[]> {
+  await ensureSchema();
+  const rows = await sql`
+    SELECT
+      id, created_at, parts_index, parts_prompt, prompt_tag, output,
+      alignment_covered, alignment_missing, alignment_extra,
+      alignment_count_covered, alignment_count_missing, alignment_count_extra,
+      alignment_error
+    FROM records
+    ORDER BY parts_index ASC, id ASC
+  `;
+  return rows as unknown as RecordRow[];
 }
 
 export type EssayTask = {
@@ -80,23 +75,53 @@ export function getTeacherReference(): string {
   return readFileSync(path.join(DATA_DIR, "teacher-feedback-reference.md"), "utf-8");
 }
 
-export function getNextPartsIndex(): number {
-  const db = getDb();
-  const row = db.prepare("SELECT MAX(parts_index) as m FROM records").get() as { m: number | null };
-  return (row.m ?? 0) + 1;
+export async function getNextPartsIndex(): Promise<number> {
+  const [row] = await sql`SELECT COALESCE(MAX(parts_index), 0) AS m FROM records`;
+  return (row.m as number) + 1;
 }
 
-export function getRecordById(id: number): RecordRow | undefined {
-  const db = getDb();
-  return db
-    .prepare(
-      `SELECT
-        id, created_at, parts_index, parts_prompt, prompt_tag, output,
-        alignment_covered, alignment_missing, alignment_extra,
-        alignment_count_covered, alignment_count_missing, alignment_count_extra,
-        alignment_error
-      FROM records
-      WHERE id = ?`,
-    )
-    .get(id) as RecordRow | undefined;
+export async function insertRecord(
+  prompt: string,
+  output: string,
+  partsIndex: number,
+  partsPrompt: string,
+  promptTag: string,
+): Promise<number> {
+  const [row] = await sql`
+    INSERT INTO records (prompt, output, parts_index, parts_prompt, prompt_tag)
+    VALUES (${prompt}, ${output}, ${partsIndex}, ${partsPrompt}, ${promptTag})
+    RETURNING id
+  `;
+  return row.id as number;
+}
+
+export async function updateAlignment(
+  id: number,
+  covered: string,
+  missing: string,
+  extra: string,
+  countCovered: number,
+  countMissing: number,
+  countExtra: number,
+) {
+  await sql`
+    UPDATE records SET
+      alignment_covered = ${covered},
+      alignment_missing = ${missing},
+      alignment_extra = ${extra},
+      alignment_count_covered = ${countCovered},
+      alignment_count_missing = ${countMissing},
+      alignment_count_extra = ${countExtra},
+      alignment_error = NULL
+    WHERE id = ${id}
+  `;
+}
+
+export async function updateAlignmentError(id: number, error: string) {
+  await sql`UPDATE records SET alignment_error = ${error} WHERE id = ${id}`;
+}
+
+export async function deleteRecord(id: number): Promise<number> {
+  const result = await sql`DELETE FROM records WHERE id = ${id}`;
+  return result.count;
 }

@@ -1,4 +1,4 @@
-import { getWriteDb, getNextPartsIndex, getEssayTask } from "@/lib/db";
+import { getNextPartsIndex, getEssayTask, insertRecord, updateAlignment, updateAlignmentError } from "@/lib/db";
 import { runEval, runAlignment } from "@/lib/ai";
 
 export async function POST(req: Request) {
@@ -20,8 +20,7 @@ export async function POST(req: Request) {
       try {
         send("step", { step: "prepare", message: "Preparing prompt…" });
 
-        const db = getWriteDb();
-        const partsIndex = getNextPartsIndex();
+        const partsIndex = await getNextPartsIndex();
         const task = getEssayTask();
         const fullPrompt = `## Writing task (question)\n${task.question}\n\n## Student essay\n${task.answer}\n\n## Your task\n${prompt}`;
 
@@ -29,29 +28,26 @@ export async function POST(req: Request) {
         const aiOutput = await runEval(prompt);
 
         send("step", { step: "save", message: "Saving to database…" });
-        const insertStmt = db.prepare(
-          "INSERT INTO records (prompt, output, parts_index, parts_prompt, prompt_tag) VALUES (?, ?, ?, ?, ?)",
-        );
-        const info = insertStmt.run(fullPrompt, aiOutput, partsIndex, prompt, tag.toUpperCase());
-        const id = info.lastInsertRowid as number;
+        const id = await insertRecord(fullPrompt, aiOutput, partsIndex, prompt, tag.toUpperCase());
 
         send("step", { step: "align", message: "Running teacher alignment…" });
         let coveragePct: number | null = null;
         try {
           const result = await runAlignment(aiOutput);
-          db.prepare(`UPDATE records SET
-            alignment_covered = ?, alignment_missing = ?, alignment_extra = ?,
-            alignment_count_covered = ?, alignment_count_missing = ?, alignment_count_extra = ?,
-            alignment_error = NULL
-          WHERE id = ?`).run(
-            JSON.stringify(result.covered), JSON.stringify(result.missing), JSON.stringify(result.extra),
-            result.covered.length, result.missing.length, result.extra.length, id,
+          await updateAlignment(
+            id,
+            JSON.stringify(result.covered),
+            JSON.stringify(result.missing),
+            JSON.stringify(result.extra),
+            result.covered.length,
+            result.missing.length,
+            result.extra.length,
           );
           const total = result.covered.length + result.missing.length;
           coveragePct = total > 0 ? Math.round((result.covered.length / total) * 100) : null;
         } catch (alignErr) {
           const msg = alignErr instanceof Error ? alignErr.message : String(alignErr);
-          db.prepare("UPDATE records SET alignment_error = ? WHERE id = ?").run(msg, id);
+          await updateAlignmentError(id, msg);
           send("step", { step: "align_error", message: `Alignment error: ${msg}` });
         }
 

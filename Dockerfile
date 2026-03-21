@@ -2,7 +2,6 @@ FROM node:20-alpine AS base
 
 # ------- deps -------
 FROM base AS deps
-RUN apk add --no-cache python3 make g++
 WORKDIR /app
 COPY package.json ./
 RUN npm install
@@ -29,13 +28,10 @@ COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
 COPY --from=builder --chown=nextjs:nodejs /app/public ./public
 COPY --from=builder --chown=nextjs:nodejs /app/data ./data
 
-RUN mkdir -p /app/db && chown nextjs:nodejs /app/db
-
 USER nextjs
 
 EXPOSE 3000
 ENV PORT=3000
 ENV HOSTNAME="0.0.0.0"
-ENV DATABASE_PATH="/app/db/local.db"
 
 CMD ["node", "server.js"]

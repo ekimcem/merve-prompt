@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getWriteDb } from "@/lib/db";
+import { deleteRecord } from "@/lib/db";
 
 export async function DELETE(
   _req: Request,
@@ -11,10 +11,9 @@ export async function DELETE(
     return NextResponse.json({ error: "invalid id" }, { status: 400 });
   }
 
-  const db = getWriteDb();
-  const result = db.prepare("DELETE FROM records WHERE id = ?").run(numId);
+  const count = await deleteRecord(numId);
 
-  if (result.changes === 0) {
+  if (count === 0) {
     return NextResponse.json({ error: "not found" }, { status: 404 });
   }
 
