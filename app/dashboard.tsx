@@ -783,6 +783,177 @@ function BulkBar({
   );
 }
 
+/* ---------- Collapsible Section ---------- */
+
+function Disclosure({ label, defaultOpen = true, children }: { label: string; defaultOpen?: boolean; children: React.ReactNode }) {
+  const [open, setOpen] = useState(defaultOpen);
+  return (
+    <div>
+      <button
+        type="button"
+        onClick={() => setOpen(!open)}
+        className="flex w-full items-center justify-between py-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-400 hover:text-zinc-600 transition-colors"
+      >
+        {label}
+        <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" className={`transition-transform duration-150 ${open ? "rotate-180" : ""}`}>
+          <path d="M6 9l6 6 6-6" />
+        </svg>
+      </button>
+      <div className={`overflow-hidden transition-all duration-150 ${open ? "max-h-96 opacity-100" : "max-h-0 opacity-0"}`}>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+/* ---------- Mini Coverage Bar ---------- */
+
+function MiniBar({ pct }: { pct: number | null }) {
+  if (pct === null) return <span className="shrink-0 text-[9px] text-zinc-300 w-[3.5rem] text-right">—</span>;
+  const color = pct >= 70 ? "bg-emerald-500" : pct >= 40 ? "bg-amber-400" : "bg-red-400";
+  return (
+    <div className="flex shrink-0 items-center gap-1 w-[3.5rem]">
+      <div className="flex-1 h-1.5 rounded-full bg-zinc-100 overflow-hidden">
+        <div className={`h-full rounded-full transition-all ${color}`} style={{ width: `${pct}%` }} />
+      </div>
+      <span className={`text-[9px] font-bold tabular-nums ${pct >= 70 ? "text-emerald-600" : pct >= 40 ? "text-amber-600" : "text-red-500"}`}>{pct}</span>
+    </div>
+  );
+}
+
+/* ---------- Stats Bar ---------- */
+
+function StatsBar({ records }: { records: RecordRow[] }) {
+  const stats = useMemo(() => {
+    const coverages = records.map(coverage).filter((c): c is number => c !== null);
+    const avg = coverages.length > 0 ? Math.round(coverages.reduce((a, b) => a + b, 0) / coverages.length) : null;
+    const best = coverages.length > 0 ? Math.max(...coverages) : null;
+    const worst = coverages.length > 0 ? Math.min(...coverages) : null;
+    const scored = records.filter((r) => r.score !== null);
+    const avgScore = scored.length > 0 ? (scored.reduce((a, r) => a + (r.score ?? 0), 0) / scored.length).toFixed(1) : null;
+    const aligned = records.filter((r) => r.alignment_covered !== null).length;
+    return { total: records.length, avg, best, worst, avgScore, scored: scored.length, aligned };
+  }, [records]);
+
+  if (stats.total === 0) return null;
+
+  const Stat = ({ label, value, color = "text-zinc-700" }: { label: string; value: string | number; color?: string }) => (
+    <div className="flex flex-col items-center gap-0.5 px-3">
+      <span className={`text-base font-bold tabular-nums leading-none ${color}`}>{value}</span>
+      <span className="text-[9px] text-zinc-400 uppercase tracking-wider">{label}</span>
+    </div>
+  );
+
+  return (
+    <div className="shrink-0 border-b border-zinc-100 bg-gradient-to-r from-zinc-50/80 to-white px-6 py-3 flex items-center">
+      <div className="flex items-center divide-x divide-zinc-200">
+        <Stat label="Prompts" value={stats.total} />
+        {stats.avg !== null && <Stat label="Avg Coverage" value={`${stats.avg}%`} color={stats.avg >= 70 ? "text-emerald-600" : stats.avg >= 40 ? "text-amber-600" : "text-red-500"} />}
+        {stats.best !== null && <Stat label="Best" value={`${stats.best}%`} color="text-emerald-600" />}
+        {stats.worst !== null && <Stat label="Worst" value={`${stats.worst}%`} color="text-red-500" />}
+        {stats.avgScore && <Stat label="Avg Score" value={`${stats.avgScore}★`} color="text-amber-500" />}
+      </div>
+      <div className="ml-auto flex items-center gap-1.5">
+        <div className="flex items-center gap-1">
+          <div className="w-2 h-2 rounded-full bg-emerald-400" />
+          <span className="text-[9px] text-zinc-400">{stats.aligned} aligned</span>
+        </div>
+        <span className="text-[9px] text-zinc-300">·</span>
+        <span className="text-[9px] text-zinc-400">{stats.total - stats.aligned} pending</span>
+      </div>
+    </div>
+  );
+}
+
+/* ---------- Hover Preview Tooltip ---------- */
+
+function HoverPreview({ record, essayMap, top }: { record: RecordRow; essayMap: Map<number, EssayRow>; top: number }) {
+  const pct = coverage(record);
+  const essay = record.essay_id ? essayMap.get(record.essay_id) : null;
+  const clampedTop = Math.min(top, typeof window !== "undefined" ? window.innerHeight - 220 : top);
+
+  return (
+    <div className="fixed z-40 w-72 rounded-lg border border-zinc-200 bg-white shadow-xl p-3 space-y-2 pointer-events-none animate-in fade-in duration-100" style={{ left: 296, top: clampedTop }}>
+      <div className="flex items-center gap-2 flex-wrap">
+        <span className="text-[10px] font-mono font-bold text-zinc-400">#{record.parts_index ?? record.id}</span>
+        <TagBadge tag={record.prompt_tag} />
+        {pct !== null && <ScorePill pct={pct} />}
+        {record.score && <span className="text-[10px] font-bold text-amber-500">{record.score}★</span>}
+      </div>
+      <p className="text-[11px] leading-relaxed text-zinc-600" style={{ display: "-webkit-box", WebkitLineClamp: 4, WebkitBoxOrient: "vertical", overflow: "hidden" }}>
+        {record.parts_prompt ?? "—"}
+      </p>
+      {essay && <p className="text-[9px] text-violet-400">Essay: {essay.title}</p>}
+      {record.notes && <p className="text-[10px] text-blue-400 italic truncate">Note: {record.notes}</p>}
+      <p className="text-[9px] text-zinc-300">{formatDate(record.created_at)}</p>
+    </div>
+  );
+}
+
+/* ---------- Empty States ---------- */
+
+function EmptyState({ type, onAdd }: { type: "no-data" | "no-results" | "compare" | "select"; onAdd?: () => void }) {
+  const configs = {
+    "no-data": {
+      icon: (
+        <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1" className="text-zinc-300">
+          <path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z" />
+          <path d="M14 2v6h6M12 18v-6M9 15h6" />
+        </svg>
+      ),
+      title: "No evaluations yet",
+      desc: "Add your first prompt to start evaluating student essays with AI and compare them against teacher feedback.",
+      actionLabel: "+ Add First Prompt",
+    },
+    "no-results": {
+      icon: (
+        <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1" className="text-zinc-300">
+          <circle cx="11" cy="11" r="8" /><path d="M21 21l-4.35-4.35M8 11h6" />
+        </svg>
+      ),
+      title: "No matching prompts",
+      desc: "Try adjusting your filters, search query, or essay selection to see results.",
+      actionLabel: undefined,
+    },
+    compare: {
+      icon: (
+        <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1" className="text-indigo-300">
+          <rect x="2" y="3" width="8" height="18" rx="1" /><rect x="14" y="3" width="8" height="18" rx="1" />
+        </svg>
+      ),
+      title: "Compare Mode",
+      desc: "Select 2 prompts from the sidebar to compare their AI outputs and teacher alignment side by side.",
+      actionLabel: undefined,
+    },
+    select: {
+      icon: (
+        <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1" className="text-zinc-300">
+          <path d="M15 15l-2 5L9 9l11 4-5 2zm0 0l5 5" />
+        </svg>
+      ),
+      title: "Select a prompt",
+      desc: "Choose a prompt from the sidebar to view its AI output, teacher alignment, and detailed analysis.",
+      actionLabel: undefined,
+    },
+  };
+  const c = configs[type];
+
+  return (
+    <main className="flex flex-1 items-center justify-center bg-gradient-to-br from-zinc-50/50 to-white">
+      <div className="flex flex-col items-center gap-4 text-center max-w-xs">
+        <div className="rounded-2xl bg-zinc-50 p-5">{c.icon}</div>
+        <h3 className="text-sm font-semibold text-zinc-600">{c.title}</h3>
+        <p className="text-xs text-zinc-400 leading-relaxed">{c.desc}</p>
+        {c.actionLabel && onAdd && (
+          <button type="button" onClick={onAdd} className="mt-1 rounded-lg bg-blue-600 px-5 py-2 text-xs font-medium text-white hover:bg-blue-700 transition-colors shadow-sm">
+            {c.actionLabel}
+          </button>
+        )}
+      </div>
+    </main>
+  );
+}
+
 /* ---------- Re-run Progress Toast ---------- */
 
 function RerunToast({ steps }: { steps: PipelineStep[] }) {
@@ -830,6 +1001,34 @@ function DetailView({ selected, essayTask, essays, covered, missing, extra, pct,
     refresh();
   };
 
+  const [colWidths, setColWidths] = useState([33.33, 33.33, 33.34]);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const dragRef = useRef<{ idx: number; startX: number; startWidths: number[] } | null>(null);
+
+  useEffect(() => {
+    const onMove = (e: MouseEvent) => {
+      if (!dragRef.current || !panelRef.current) return;
+      const cw = panelRef.current.offsetWidth;
+      const dPct = ((e.clientX - dragRef.current.startX) / cw) * 100;
+      const nw = [...dragRef.current.startWidths];
+      const i = dragRef.current.idx;
+      nw[i] = Math.max(15, dragRef.current.startWidths[i] + dPct);
+      nw[i + 1] = Math.max(15, dragRef.current.startWidths[i + 1] - dPct);
+      const sum = nw.reduce((a, b) => a + b, 0);
+      setColWidths(nw.map((w) => (w / sum) * 100));
+    };
+    const onUp = () => { dragRef.current = null; document.body.style.cursor = ""; document.body.style.userSelect = ""; };
+    document.addEventListener("mousemove", onMove);
+    document.addEventListener("mouseup", onUp);
+    return () => { document.removeEventListener("mousemove", onMove); document.removeEventListener("mouseup", onUp); };
+  }, []);
+
+  const startDrag = (idx: number, e: React.MouseEvent) => {
+    dragRef.current = { idx, startX: e.clientX, startWidths: [...colWidths] };
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+  };
+
   return (
     <main className="flex flex-1 flex-col overflow-hidden">
       <header className="flex shrink-0 items-center justify-between border-b border-zinc-200 bg-white px-6 py-3">
@@ -869,9 +1068,9 @@ function DetailView({ selected, essayTask, essays, covered, missing, extra, pct,
         <NoteEditor id={selected.id} initial={selected.notes} onSave={refresh} />
       </div>
 
-      <div className="flex flex-1 overflow-hidden divide-x divide-zinc-200">
+      <div ref={panelRef} className="flex flex-1 overflow-hidden">
         {/* Left: Prompt + Essay */}
-        <div className="flex w-1/3 flex-col overflow-hidden">
+        <div style={{ width: `${colWidths[0]}%` }} className="flex flex-col overflow-hidden">
           <div className="shrink-0 bg-zinc-50 px-4 py-2 border-b border-zinc-200">
             <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
               Prompt + Student Essay
@@ -895,8 +1094,10 @@ function DetailView({ selected, essayTask, essays, covered, missing, extra, pct,
           </div>
         </div>
 
+        <div className="w-1 shrink-0 cursor-col-resize bg-zinc-200 hover:bg-blue-400 active:bg-blue-500 transition-colors" onMouseDown={(e) => startDrag(0, e)} />
+
         {/* Center: AI Output */}
-        <div className="flex w-1/3 flex-col overflow-hidden">
+        <div style={{ width: `${colWidths[1]}%` }} className="flex flex-col overflow-hidden">
           <div className="shrink-0 bg-zinc-50 px-4 py-2 border-b border-zinc-200">
             <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">AI Output</span>
           </div>
@@ -905,8 +1106,10 @@ function DetailView({ selected, essayTask, essays, covered, missing, extra, pct,
           </div>
         </div>
 
+        <div className="w-1 shrink-0 cursor-col-resize bg-zinc-200 hover:bg-blue-400 active:bg-blue-500 transition-colors" onMouseDown={(e) => startDrag(1, e)} />
+
         {/* Right: Teacher Alignment */}
-        <div className="flex w-1/3 flex-col overflow-hidden">
+        <div style={{ width: `${colWidths[2]}%` }} className="flex flex-col overflow-hidden">
           <div className="shrink-0 bg-zinc-50 px-4 py-2 border-b border-zinc-200">
             <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">Teacher Alignment</span>
           </div>
@@ -958,7 +1161,9 @@ export function Dashboard({ records, essayTask, essays }: { records: RecordRow[]
   const [bulkIds, setBulkIds] = useState<number[]>([]);
   const [viewTab, setViewTab] = useState<ViewTab>("detail");
   const [rerunSteps, setRerunSteps] = useState<PipelineStep[]>([]);
+  const [hoverInfo, setHoverInfo] = useState<{ id: number; top: number } | null>(null);
   const [, startTransition] = useTransition();
+  const searchRef = useRef<HTMLInputElement>(null);
 
   const allTags = useMemo(() => collectTags(records), [records]);
   const essayMap = useMemo(() => new Map(essays.map((e) => [e.id, e])), [essays]);
@@ -984,6 +1189,28 @@ export function Dashboard({ records, essayTask, essays }: { records: RecordRow[]
   const refresh = useCallback(() => {
     startTransition(() => router.refresh());
   }, [router, startTransition]);
+
+  // Keyboard navigation
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) return;
+      if (compareMode || bulkMode) return;
+
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        const idx = sorted.findIndex((r) => r.id === selectedId);
+        const next = e.key === "ArrowDown" ? Math.min(idx + 1, sorted.length - 1) : Math.max(idx - 1, 0);
+        if (sorted[next]) setSelectedId(sorted[next].id);
+      }
+      if (e.key === "Escape") setSelectedId(0);
+      if (e.key === "/" && !e.metaKey && !e.ctrlKey) {
+        e.preventDefault();
+        searchRef.current?.focus();
+      }
+    };
+    document.addEventListener("keydown", handler);
+    return () => document.removeEventListener("keydown", handler);
+  }, [sorted, selectedId, compareMode, bulkMode]);
 
   const handleDelete = useCallback(async (id: number) => {
     if (!confirm("Delete this prompt and its results?")) return;
@@ -1078,12 +1305,18 @@ export function Dashboard({ records, essayTask, essays }: { records: RecordRow[]
   const compareB = compareMode && compareIds.length === 2 ? records.find((r) => r.id === compareIds[1]) : null;
 
   const isMultiSelect = compareMode || bulkMode;
+  const hoveredRecord = hoverInfo && !isMultiSelect ? records.find((r) => r.id === hoverInfo.id) : null;
 
   return (
-    <div className="flex h-screen overflow-hidden">
+    <div className="flex h-screen overflow-hidden bg-zinc-50">
       {showAdd && <AddPromptModal essays={essays} onClose={() => setShowAdd(false)} onDone={refresh} />}
       {showAddEssay && <AddEssayModal onClose={() => setShowAddEssay(false)} onDone={refresh} />}
       <RerunToast steps={rerunSteps} />
+
+      {/* Hover preview tooltip */}
+      {hoveredRecord && hoverInfo && (
+        <HoverPreview record={hoveredRecord} essayMap={essayMap} top={hoverInfo.top} />
+      )}
 
       {/* Sidebar */}
       <aside className="flex w-72 shrink-0 flex-col border-r border-zinc-200 bg-white">
@@ -1105,122 +1338,110 @@ export function Dashboard({ records, essayTask, essays }: { records: RecordRow[]
           {/* Search */}
           <div className="relative">
             <input
+              ref={searchRef}
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search prompts, notes, output…"
-              className="w-full rounded-md border border-zinc-200 bg-zinc-50 pl-7 pr-2 py-1.5 text-[11px] text-zinc-600 placeholder-zinc-300 focus:border-blue-400 focus:bg-white focus:outline-none"
+              placeholder="Search prompts, notes, output… (/)"
+              className="w-full rounded-md border border-zinc-200 bg-zinc-50 pl-7 pr-7 py-1.5 text-[11px] text-zinc-600 placeholder-zinc-300 focus:border-blue-400 focus:bg-white focus:outline-none transition-colors"
             />
             <svg className="absolute left-2 top-1/2 -translate-y-1/2 text-zinc-300" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <circle cx="11" cy="11" r="8" />
-              <path d="M21 21l-4.35-4.35" />
+              <circle cx="11" cy="11" r="8" /><path d="M21 21l-4.35-4.35" />
             </svg>
             {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery("")}
-                className="absolute right-1.5 top-1/2 -translate-y-1/2 text-zinc-300 hover:text-zinc-500 text-xs"
-              >
-                ×
-              </button>
+              <button type="button" onClick={() => setSearchQuery("")} className="absolute right-1.5 top-1/2 -translate-y-1/2 text-zinc-300 hover:text-zinc-500 text-xs">×</button>
             )}
           </div>
 
-          {/* Essay selector */}
-          <div className="flex items-center gap-1.5">
-            <select
-              value={essayFilter}
-              onChange={(e) => {
-                const v = e.target.value;
-                setEssayFilter(v === "__none" ? "__none" : v ? Number(v) : "");
-              }}
-              className="flex-1 rounded border border-zinc-200 px-2 py-1 text-[10px] text-zinc-600 focus:border-blue-400 focus:outline-none"
-            >
-              <option value="">All essays</option>
-              <option value="__none">No essay (legacy)</option>
-              {essays.map((e) => (
-                <option key={e.id} value={e.id}>{e.title} — {e.question.slice(0, 40)}…</option>
-              ))}
-            </select>
-            <button
-              type="button"
-              onClick={() => setShowAddEssay(true)}
-              className="rounded bg-zinc-100 px-2 py-1 text-[10px] text-zinc-500 hover:bg-zinc-200 transition-colors shrink-0"
-            >
-              + Essay
-            </button>
-          </div>
+          {/* Collapsible: Filters */}
+          <Disclosure label="Filters" defaultOpen={true}>
+            <div className="space-y-2 pb-1">
+              <div className="flex items-center gap-1.5">
+                <select
+                  value={essayFilter}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setEssayFilter(v === "__none" ? "__none" : v ? Number(v) : "");
+                  }}
+                  className="flex-1 rounded border border-zinc-200 px-2 py-1 text-[10px] text-zinc-600 focus:border-blue-400 focus:outline-none"
+                >
+                  <option value="">All essays</option>
+                  <option value="__none">No essay (legacy)</option>
+                  {essays.map((e) => (
+                    <option key={e.id} value={e.id}>{e.title} — {e.question.slice(0, 40)}…</option>
+                  ))}
+                </select>
+                <button type="button" onClick={() => setShowAddEssay(true)} className="rounded bg-zinc-100 px-2 py-1 text-[10px] text-zinc-500 hover:bg-zinc-200 transition-colors shrink-0">+ Essay</button>
+              </div>
+              <div className="flex gap-1 flex-wrap">
+                {["ALL", ...allTags].map((t) => (
+                  <button
+                    key={t}
+                    type="button"
+                    onClick={() => setTagFilter(t)}
+                    className={`rounded px-2 py-0.5 text-[10px] font-medium transition-colors ${tagFilter === t ? "bg-zinc-800 text-white" : "bg-zinc-100 text-zinc-500 hover:bg-zinc-200"}`}
+                  >
+                    {t}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => setStarFilter(!starFilter)}
+                  className={`rounded px-2 py-0.5 text-[10px] font-medium transition-colors ${starFilter ? "bg-amber-400 text-amber-900" : "bg-zinc-100 text-zinc-500 hover:bg-zinc-200"}`}
+                >
+                  ★
+                </button>
+              </div>
+            </div>
+          </Disclosure>
 
-          {/* Tag filter + starred */}
-          <div className="flex gap-1 flex-wrap">
-            {["ALL", ...allTags].map((t) => (
-              <button
-                key={t}
-                type="button"
-                onClick={() => setTagFilter(t)}
-                className={`rounded px-2 py-0.5 text-[10px] font-medium transition-colors ${
-                  tagFilter === t ? "bg-zinc-800 text-white" : "bg-zinc-100 text-zinc-500 hover:bg-zinc-200"
-                }`}
-              >
-                {t}
-              </button>
-            ))}
-            <button
-              type="button"
-              onClick={() => setStarFilter(!starFilter)}
-              className={`rounded px-2 py-0.5 text-[10px] font-medium transition-colors ${
-                starFilter ? "bg-amber-400 text-amber-900" : "bg-zinc-100 text-zinc-500 hover:bg-zinc-200"
-              }`}
-            >
-              ★
-            </button>
-          </div>
+          {/* Collapsible: Sort & View */}
+          <Disclosure label="Sort & View" defaultOpen={true}>
+            <div className="space-y-2 pb-1">
+              <div className="flex gap-1 flex-wrap">
+                {SORT_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    onClick={() => setSortKey(opt.key)}
+                    className={`rounded px-2 py-0.5 text-[10px] font-medium transition-colors ${sortKey === opt.key ? "bg-zinc-600 text-white" : "bg-zinc-50 text-zinc-400 hover:bg-zinc-100"}`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => { setCompareMode(!compareMode); setCompareIds([]); setBulkMode(false); setBulkIds([]); }}
+                  className={`rounded px-2 py-0.5 text-[10px] font-medium transition-colors ${compareMode ? "bg-indigo-600 text-white" : "bg-zinc-50 text-zinc-400 hover:bg-zinc-100"}`}
+                >
+                  Compare
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setBulkMode(!bulkMode); setBulkIds([]); setCompareMode(false); setCompareIds([]); }}
+                  className={`rounded px-2 py-0.5 text-[10px] font-medium transition-colors ${bulkMode ? "bg-orange-600 text-white" : "bg-zinc-50 text-zinc-400 hover:bg-zinc-100"}`}
+                >
+                  Select
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewTab(viewTab === "heatmap" ? "detail" : "heatmap")}
+                  className={`rounded px-2 py-0.5 text-[10px] font-medium transition-colors ${viewTab === "heatmap" ? "bg-emerald-600 text-white" : "bg-zinc-50 text-zinc-400 hover:bg-zinc-100"}`}
+                >
+                  Heatmap
+                </button>
+              </div>
+            </div>
+          </Disclosure>
 
-          {/* Sort + mode toggles */}
-          <div className="flex gap-1 flex-wrap">
-            {SORT_OPTIONS.map((opt) => (
-              <button
-                key={opt.key}
-                type="button"
-                onClick={() => setSortKey(opt.key)}
-                className={`rounded px-2 py-0.5 text-[10px] font-medium transition-colors ${
-                  sortKey === opt.key ? "bg-zinc-600 text-white" : "bg-zinc-50 text-zinc-400 hover:bg-zinc-100"
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => { setCompareMode(!compareMode); setCompareIds([]); setBulkMode(false); setBulkIds([]); }}
-              className={`rounded px-2 py-0.5 text-[10px] font-medium transition-colors ${
-                compareMode ? "bg-indigo-600 text-white" : "bg-zinc-50 text-zinc-400 hover:bg-zinc-100"
-              }`}
-            >
-              Compare
-            </button>
-            <button
-              type="button"
-              onClick={() => { setBulkMode(!bulkMode); setBulkIds([]); setCompareMode(false); setCompareIds([]); }}
-              className={`rounded px-2 py-0.5 text-[10px] font-medium transition-colors ${
-                bulkMode ? "bg-orange-600 text-white" : "bg-zinc-50 text-zinc-400 hover:bg-zinc-100"
-              }`}
-            >
-              Select
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewTab(viewTab === "heatmap" ? "detail" : "heatmap")}
-              className={`rounded px-2 py-0.5 text-[10px] font-medium transition-colors ${
-                viewTab === "heatmap" ? "bg-emerald-600 text-white" : "bg-zinc-50 text-zinc-400 hover:bg-zinc-100"
-              }`}
-            >
-              Heatmap
-            </button>
-            <span className="ml-auto text-[10px] text-zinc-400">{filtered.length}/{records.length}</span>
-            {compareMode && <span className="text-[10px] text-indigo-500">{compareIds.length}/2</span>}
+          <div className="flex items-center justify-between pt-0.5">
+            <span className="text-[10px] text-zinc-400">{filtered.length}/{records.length} prompts</span>
+            <div className="flex items-center gap-2">
+              {compareMode && <span className="text-[10px] text-indigo-500">{compareIds.length}/2</span>}
+              <span className="text-[9px] text-zinc-300">↑↓ navigate · / search</span>
+            </div>
           </div>
         </div>
 
@@ -1236,13 +1457,20 @@ export function Dashboard({ records, essayTask, essays }: { records: RecordRow[]
             return (
               <div
                 key={r.id}
-                className={`group flex w-full items-center gap-1.5 border-b border-zinc-100 px-3 py-2 text-left transition-colors ${
+                className={`group relative flex w-full items-center gap-1.5 border-b border-zinc-100 px-3 py-2 text-left transition-colors ${
                   active
                     ? "bg-blue-50 border-l-2 border-l-blue-500"
                     : checked
                       ? (compareMode ? "bg-indigo-50 border-l-2 border-l-indigo-400" : "bg-orange-50 border-l-2 border-l-orange-400")
                       : "hover:bg-zinc-50 border-l-2 border-l-transparent"
                 }`}
+                onMouseEnter={(e) => {
+                  if (!isMultiSelect) {
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    setHoverInfo({ id: r.id, top: rect.top });
+                  }
+                }}
+                onMouseLeave={() => setHoverInfo(null)}
               >
                 {isMultiSelect && (
                   <input
@@ -1284,7 +1512,7 @@ export function Dashboard({ records, essayTask, essays }: { records: RecordRow[]
                   </div>
                   {r.score && <span className="shrink-0 text-[9px] font-bold text-amber-500">{r.score}★</span>}
                   {r.notes && <span className="shrink-0 w-1.5 h-1.5 rounded-full bg-blue-400" title="Has note" />}
-                  <ScorePill pct={p} />
+                  <MiniBar pct={p} />
                 </button>
                 {!isMultiSelect && (
                   <button
@@ -1299,21 +1527,37 @@ export function Dashboard({ records, essayTask, essays }: { records: RecordRow[]
               </div>
             );
           })}
+          {sorted.length === 0 && records.length > 0 && (
+            <div className="px-4 py-8 text-center">
+              <p className="text-[11px] text-zinc-400">No matching prompts</p>
+              <button type="button" onClick={() => { setSearchQuery(""); setTagFilter("ALL"); setStarFilter(false); setEssayFilter(""); }} className="mt-2 text-[10px] text-blue-500 hover:text-blue-700">
+                Clear all filters
+              </button>
+            </div>
+          )}
         </nav>
       </aside>
 
       {/* Main content */}
-      {viewTab === "heatmap" ? (
-        <HeatmapView records={filtered} />
-      ) : compareMode && compareA && compareB ? (
-        <CompareView a={compareA} b={compareB} essayTask={essayTask} essays={essays} />
-      ) : selected ? (
-        <DetailView selected={selected} essayTask={essayTask} essays={essays} covered={covered} missing={missing} extra={extra} pct={pct} refresh={refresh} onRerun={handleRerun} />
-      ) : (
-        <main className="flex flex-1 items-center justify-center text-sm text-zinc-400">
-          {records.length === 0 ? "No prompts yet — click + New to start" : compareMode ? "Select 2 prompts to compare" : "Select a prompt"}
-        </main>
-      )}
+      <div className="flex flex-1 flex-col overflow-hidden">
+        <StatsBar records={filtered} />
+
+        {viewTab === "heatmap" ? (
+          <HeatmapView records={filtered} />
+        ) : compareMode && compareA && compareB ? (
+          <CompareView a={compareA} b={compareB} essayTask={essayTask} essays={essays} />
+        ) : selected ? (
+          <DetailView selected={selected} essayTask={essayTask} essays={essays} covered={covered} missing={missing} extra={extra} pct={pct} refresh={refresh} onRerun={handleRerun} />
+        ) : records.length === 0 ? (
+          <EmptyState type="no-data" onAdd={() => setShowAdd(true)} />
+        ) : sorted.length === 0 ? (
+          <EmptyState type="no-results" />
+        ) : compareMode ? (
+          <EmptyState type="compare" />
+        ) : (
+          <EmptyState type="select" />
+        )}
+      </div>
     </div>
   );
 }
