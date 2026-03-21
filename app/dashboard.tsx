@@ -4,7 +4,7 @@ import { useCallback, useMemo, useState, useTransition, useRef, useEffect } from
 import { useRouter } from "next/navigation";
 import type { RecordRow, EssayTask, EssayRow } from "@/lib/db";
 
-type SortKey = "coverage" | "index" | "tag" | "starred";
+type SortKey = "coverage" | "index" | "tag" | "starred" | "score";
 type TagFilter = string;
 
 function parseJsonArray(json: string | null): string[] {
@@ -98,6 +98,7 @@ const SORT_OPTIONS: { key: SortKey; label: string }[] = [
   { key: "index", label: "Prompt #" },
   { key: "tag", label: "Tag" },
   { key: "starred", label: "★ First" },
+  { key: "score", label: "Score" },
 ];
 
 function collectTags(rows: RecordRow[]): string[] {
@@ -115,6 +116,7 @@ function sortRecords(rows: RecordRow[], key: SortKey): RecordRow[] {
       return (coverage(b) ?? -1) - (coverage(a) ?? -1);
     }
     if (key === "coverage") return (coverage(b) ?? -1) - (coverage(a) ?? -1);
+    if (key === "score") return (b.score ?? -1) - (a.score ?? -1);
     if (key === "tag") {
       const ta = a.prompt_tag ?? "";
       const tb = b.prompt_tag ?? "";
@@ -570,9 +572,232 @@ function CompareView({ a, b, essayTask, essays }: { a: RecordRow; b: RecordRow; 
   );
 }
 
+/* ---------- Score Stars ---------- */
+
+function ScoreStars({ score, onChange }: { score: number | null; onChange: (v: number | null) => void }) {
+  return (
+    <div className="inline-flex items-center gap-0.5">
+      {[1, 2, 3, 4, 5].map((v) => (
+        <button
+          key={v}
+          type="button"
+          onClick={() => onChange(score === v ? null : v)}
+          className={`transition-colors ${v <= (score ?? 0) ? "text-amber-400" : "text-zinc-200 hover:text-amber-300"}`}
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill={v <= (score ?? 0) ? "currentColor" : "none"} stroke="currentColor" strokeWidth="2">
+            <path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" />
+          </svg>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/* ---------- Search Highlight ---------- */
+
+function HighlightText({ text, query }: { text: string; query: string }) {
+  if (!query) return <>{text}</>;
+  const idx = text.toLowerCase().indexOf(query.toLowerCase());
+  if (idx === -1) return <>{text}</>;
+  return (
+    <>
+      {text.slice(0, idx)}
+      <mark className="bg-yellow-200 text-yellow-900 rounded-sm px-0.5">{text.slice(idx, idx + query.length)}</mark>
+      {text.slice(idx + query.length)}
+    </>
+  );
+}
+
+function matchesSearch(r: RecordRow, q: string): boolean {
+  if (!q) return true;
+  const low = q.toLowerCase();
+  return (
+    (r.parts_prompt?.toLowerCase().includes(low) ?? false) ||
+    r.output.toLowerCase().includes(low) ||
+    (r.notes?.toLowerCase().includes(low) ?? false)
+  );
+}
+
+/* ---------- Heatmap View ---------- */
+
+function HeatmapView({ records }: { records: RecordRow[] }) {
+  const { findings, promptIds } = useMemo(() => {
+    const findingMap = new Map<string, Map<number, "covered" | "missing">>();
+    for (const r of records) {
+      const cov = parseJsonArray(r.alignment_covered);
+      const mis = parseJsonArray(r.alignment_missing);
+      const pid = r.parts_index ?? r.id;
+      for (const f of cov) {
+        if (!findingMap.has(f)) findingMap.set(f, new Map());
+        findingMap.get(f)!.set(pid, "covered");
+      }
+      for (const f of mis) {
+        if (!findingMap.has(f)) findingMap.set(f, new Map());
+        if (!findingMap.get(f)!.has(pid)) findingMap.get(f)!.set(pid, "missing");
+      }
+    }
+
+    const pids = [...new Set(records.map((r) => r.parts_index ?? r.id))].sort((a, b) => a - b);
+
+    const findingsArr = [...findingMap.entries()]
+      .map(([name, map]) => {
+        let covCount = 0;
+        for (const v of map.values()) if (v === "covered") covCount++;
+        return { name, map, covCount, total: map.size };
+      })
+      .sort((a, b) => (a.covCount / Math.max(a.total, 1)) - (b.covCount / Math.max(b.total, 1)));
+
+    return { findings: findingsArr, promptIds: pids };
+  }, [records]);
+
+  if (findings.length === 0) {
+    return <div className="flex flex-1 items-center justify-center text-sm text-zinc-400">No alignment data yet</div>;
+  }
+
+  return (
+    <main className="flex flex-1 flex-col overflow-hidden">
+      <header className="shrink-0 border-b border-zinc-200 bg-white px-6 py-3">
+        <h2 className="text-sm font-bold">Coverage Heatmap</h2>
+        <p className="text-[10px] text-zinc-400 mt-0.5">{findings.length} findings × {promptIds.length} prompts — sorted by least covered first</p>
+      </header>
+      <div className="flex-1 overflow-auto">
+        <table className="text-[10px] border-collapse">
+          <thead>
+            <tr>
+              <th className="sticky left-0 top-0 z-20 bg-white border-b border-r border-zinc-200 px-3 py-2 text-left font-semibold text-zinc-500 min-w-[240px] max-w-[400px]">
+                Finding
+              </th>
+              {promptIds.map((pid) => (
+                <th key={pid} className="sticky top-0 z-10 bg-white border-b border-zinc-200 px-1.5 py-2 text-center font-mono font-semibold text-zinc-400 min-w-[32px]">
+                  {pid}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {findings.map(({ name, map, covCount }) => (
+              <tr key={name} className="hover:bg-zinc-50/50">
+                <td className="sticky left-0 z-10 bg-white border-r border-b border-zinc-100 px-3 py-1.5 text-zinc-600 max-w-[400px]">
+                  <span className="line-clamp-2">{name}</span>
+                </td>
+                {promptIds.map((pid) => {
+                  const status = map.get(pid);
+                  return (
+                    <td key={pid} className="border-b border-zinc-100 px-1.5 py-1.5 text-center">
+                      {status === "covered" ? (
+                        <span className="inline-block w-4 h-4 rounded bg-emerald-400/80" title="Covered" />
+                      ) : status === "missing" ? (
+                        <span className="inline-block w-4 h-4 rounded bg-red-400/80" title="Missing" />
+                      ) : (
+                        <span className="inline-block w-4 h-4 rounded bg-zinc-100" />
+                      )}
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </main>
+  );
+}
+
+/* ---------- Bulk Actions Bar ---------- */
+
+function BulkBar({
+  selectedIds,
+  allTags,
+  onAction,
+}: {
+  selectedIds: number[];
+  allTags: string[];
+  onAction: (action: string, value?: string | number | null) => void;
+}) {
+  const [tagInput, setTagInput] = useState("");
+
+  if (selectedIds.length === 0) return null;
+
+  return (
+    <div className="shrink-0 border-b border-zinc-200 bg-zinc-50 px-4 py-2 flex items-center gap-2 flex-wrap">
+      <span className="text-[10px] font-medium text-zinc-500">{selectedIds.length} selected</span>
+      <button
+        type="button"
+        onClick={() => onAction("delete")}
+        className="rounded bg-red-500 px-2 py-0.5 text-[10px] font-medium text-white hover:bg-red-600"
+      >
+        Delete
+      </button>
+      <span className="text-zinc-300">|</span>
+      <div className="flex items-center gap-1">
+        <span className="text-[10px] text-zinc-400">Tag:</span>
+        {allTags.map((t) => (
+          <button
+            key={t}
+            type="button"
+            onClick={() => onAction("tag", t)}
+            className="rounded bg-zinc-200 px-1.5 py-0.5 text-[9px] font-medium text-zinc-600 hover:bg-zinc-300"
+          >
+            {t}
+          </button>
+        ))}
+        <input
+          value={tagInput}
+          onChange={(e) => setTagInput(e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, ""))}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && tagInput) { onAction("tag", tagInput); setTagInput(""); }
+          }}
+          placeholder="custom…"
+          className="w-16 rounded border border-zinc-200 px-1 py-0.5 text-[9px] text-zinc-600 focus:border-blue-400 focus:outline-none"
+        />
+      </div>
+      <span className="text-zinc-300">|</span>
+      <div className="flex items-center gap-1">
+        <span className="text-[10px] text-zinc-400">Score:</span>
+        {[1, 2, 3, 4, 5].map((v) => (
+          <button
+            key={v}
+            type="button"
+            onClick={() => onAction("score", v)}
+            className="rounded bg-zinc-200 px-1.5 py-0.5 text-[9px] font-medium text-zinc-600 hover:bg-zinc-300"
+          >
+            {v}
+          </button>
+        ))}
+        <button
+          type="button"
+          onClick={() => onAction("score", null)}
+          className="rounded bg-zinc-200 px-1.5 py-0.5 text-[9px] font-medium text-zinc-400 hover:bg-zinc-300"
+        >
+          ×
+        </button>
+      </div>
+      <button
+        type="button"
+        onClick={() => onAction("clear")}
+        className="ml-auto text-[10px] text-zinc-400 hover:text-zinc-600"
+      >
+        Clear selection
+      </button>
+    </div>
+  );
+}
+
+/* ---------- Re-run Progress Toast ---------- */
+
+function RerunToast({ steps }: { steps: PipelineStep[] }) {
+  if (steps.length === 0) return null;
+  return (
+    <div className="fixed bottom-4 right-4 z-50 w-80 rounded-xl border border-zinc-200 bg-white shadow-lg p-4">
+      <h4 className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400 mb-2">Re-run in progress</h4>
+      <StepIndicator steps={steps} />
+    </div>
+  );
+}
+
 /* ---------- Detail View ---------- */
 
-function DetailView({ selected, essayTask, essays, covered, missing, extra, pct, refresh }: {
+function DetailView({ selected, essayTask, essays, covered, missing, extra, pct, refresh, onRerun }: {
   selected: RecordRow;
   essayTask: EssayTask;
   essays: EssayRow[];
@@ -581,6 +806,7 @@ function DetailView({ selected, essayTask, essays, covered, missing, extra, pct,
   extra: string[];
   pct: number | null;
   refresh: () => void;
+  onRerun: (r: RecordRow) => void;
 }) {
   const essay = selected.essay_id ? essays.find((e) => e.id === selected.essay_id) : null;
   const question = essay?.question ?? essayTask.question;
@@ -591,6 +817,15 @@ function DetailView({ selected, essayTask, essays, covered, missing, extra, pct,
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ starred: !selected.starred }),
+    });
+    refresh();
+  };
+
+  const handleScore = async (v: number | null) => {
+    await fetch(`/api/prompts/${selected.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ score: v }),
     });
     refresh();
   };
@@ -606,8 +841,18 @@ function DetailView({ selected, essayTask, essays, covered, missing, extra, pct,
           <TagBadge tag={selected.prompt_tag} />
           <span className="text-[10px] text-zinc-300">·</span>
           <p className="text-[10px] text-zinc-400">{formatDate(selected.created_at)}</p>
+          <span className="text-[10px] text-zinc-300">·</span>
+          <ScoreStars score={selected.score} onChange={handleScore} />
         </div>
         <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => onRerun(selected)}
+            className="rounded-md bg-zinc-100 px-2.5 py-1 text-[10px] font-medium text-zinc-600 hover:bg-zinc-200 transition-colors"
+            title="Re-run this prompt"
+          >
+            ↻ Re-run
+          </button>
           <Badge count={covered.length} color="bg-emerald-100 text-emerald-700" />
           <Badge count={missing.length} color="bg-red-100 text-red-700" />
           <Badge count={extra.length} color="bg-amber-100 text-amber-700" />
@@ -695,17 +940,24 @@ function DetailView({ selected, essayTask, essays, covered, missing, extra, pct,
 
 /* ---------- Main Dashboard ---------- */
 
+type ViewTab = "detail" | "heatmap";
+
 export function Dashboard({ records, essayTask, essays }: { records: RecordRow[]; essayTask: EssayTask; essays: EssayRow[] }) {
   const router = useRouter();
   const [selectedId, setSelectedId] = useState<number>(records[0]?.id ?? 0);
   const [sortKey, setSortKey] = useState<SortKey>("coverage");
   const [tagFilter, setTagFilter] = useState<TagFilter>("ALL");
   const [starFilter, setStarFilter] = useState(false);
-  const [essayFilter, setEssayFilter] = useState<number | "" | "__none">(""); // "" = all
+  const [essayFilter, setEssayFilter] = useState<number | "" | "__none">("");
+  const [searchQuery, setSearchQuery] = useState("");
   const [showAdd, setShowAdd] = useState(false);
   const [showAddEssay, setShowAddEssay] = useState(false);
   const [compareMode, setCompareMode] = useState(false);
   const [compareIds, setCompareIds] = useState<number[]>([]);
+  const [bulkMode, setBulkMode] = useState(false);
+  const [bulkIds, setBulkIds] = useState<number[]>([]);
+  const [viewTab, setViewTab] = useState<ViewTab>("detail");
+  const [rerunSteps, setRerunSteps] = useState<PipelineStep[]>([]);
   const [, startTransition] = useTransition();
 
   const allTags = useMemo(() => collectTags(records), [records]);
@@ -717,8 +969,9 @@ export function Dashboard({ records, essayTask, essays }: { records: RecordRow[]
     if (starFilter) rows = rows.filter((r) => r.starred);
     if (essayFilter === "__none") rows = rows.filter((r) => !r.essay_id);
     else if (essayFilter !== "") rows = rows.filter((r) => r.essay_id === essayFilter);
+    if (searchQuery) rows = rows.filter((r) => matchesSearch(r, searchQuery));
     return rows;
-  }, [records, tagFilter, starFilter, essayFilter]);
+  }, [records, tagFilter, starFilter, essayFilter, searchQuery]);
 
   const sorted = useMemo(() => sortRecords(filtered, sortKey), [filtered, sortKey]);
   const selected = records.find((r) => r.id === selectedId);
@@ -758,13 +1011,79 @@ export function Dashboard({ records, essayTask, essays }: { records: RecordRow[]
     });
   };
 
+  const handleBulkToggle = (id: number) => {
+    setBulkIds((prev) => prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]);
+  };
+
+  const handleBulkAction = useCallback(async (action: string, value?: string | number | null) => {
+    if (action === "clear") { setBulkIds([]); return; }
+    if (action === "delete" && !confirm(`Delete ${bulkIds.length} prompts?`)) return;
+
+    await fetch("/api/prompts/bulk", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ids: bulkIds, action, value }),
+    });
+    setBulkIds([]);
+    refresh();
+  }, [bulkIds, refresh]);
+
+  const handleRerun = useCallback(async (r: RecordRow) => {
+    setRerunSteps([]);
+    try {
+      const res = await fetch("/api/prompts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt: r.parts_prompt, tag: r.prompt_tag, essay_id: r.essay_id }),
+      });
+      if (!res.ok) throw new Error("Re-run failed");
+
+      const reader = res.body?.getReader();
+      if (!reader) return;
+      const decoder = new TextDecoder();
+      let buffer = "";
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const parts = buffer.split("\n\n");
+        buffer = parts.pop() ?? "";
+        for (const part of parts) {
+          const eventMatch = part.match(/^event:\s*(.+)$/m);
+          const dataMatch = part.match(/^data:\s*(.+)$/m);
+          if (!eventMatch || !dataMatch) continue;
+          const event = eventMatch[1];
+          const data = JSON.parse(dataMatch[1]);
+          if (event === "step") {
+            setRerunSteps((prev) => {
+              const updated = prev.map((s) => s.status === "active" ? { ...s, status: "done" as const } : s);
+              return [...updated, { step: data.step, message: data.message, status: data.step === "align_error" ? "error" as const : "active" as const }];
+            });
+          } else if (event === "done") {
+            setRerunSteps((prev) => prev.map((s) => s.status === "active" ? { ...s, status: "done" as const } : s));
+            refresh();
+            setTimeout(() => setRerunSteps([]), 3000);
+          } else if (event === "error") {
+            setRerunSteps((prev) => prev.map((s) => s.status === "active" ? { ...s, status: "error" as const } : s));
+          }
+        }
+      }
+    } catch {
+      setRerunSteps((prev) => prev.map((s) => s.status === "active" ? { ...s, status: "error" as const } : s));
+    }
+  }, [refresh]);
+
   const compareA = compareMode && compareIds.length === 2 ? records.find((r) => r.id === compareIds[0]) : null;
   const compareB = compareMode && compareIds.length === 2 ? records.find((r) => r.id === compareIds[1]) : null;
+
+  const isMultiSelect = compareMode || bulkMode;
 
   return (
     <div className="flex h-screen overflow-hidden">
       {showAdd && <AddPromptModal essays={essays} onClose={() => setShowAdd(false)} onDone={refresh} />}
       {showAddEssay && <AddEssayModal onClose={() => setShowAddEssay(false)} onDone={refresh} />}
+      <RerunToast steps={rerunSteps} />
 
       {/* Sidebar */}
       <aside className="flex w-72 shrink-0 flex-col border-r border-zinc-200 bg-white">
@@ -781,6 +1100,30 @@ export function Dashboard({ records, essayTask, essays }: { records: RecordRow[]
                 + New
               </button>
             </div>
+          </div>
+
+          {/* Search */}
+          <div className="relative">
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search prompts, notes, output…"
+              className="w-full rounded-md border border-zinc-200 bg-zinc-50 pl-7 pr-2 py-1.5 text-[11px] text-zinc-600 placeholder-zinc-300 focus:border-blue-400 focus:bg-white focus:outline-none"
+            />
+            <svg className="absolute left-2 top-1/2 -translate-y-1/2 text-zinc-300" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <circle cx="11" cy="11" r="8" />
+              <path d="M21 21l-4.35-4.35" />
+            </svg>
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery("")}
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 text-zinc-300 hover:text-zinc-500 text-xs"
+              >
+                ×
+              </button>
+            )}
           </div>
 
           {/* Essay selector */}
@@ -833,8 +1176,8 @@ export function Dashboard({ records, essayTask, essays }: { records: RecordRow[]
             </button>
           </div>
 
-          {/* Sort + compare toggle */}
-          <div className="flex gap-1">
+          {/* Sort + mode toggles */}
+          <div className="flex gap-1 flex-wrap">
             {SORT_OPTIONS.map((opt) => (
               <button
                 key={opt.key}
@@ -847,29 +1190,49 @@ export function Dashboard({ records, essayTask, essays }: { records: RecordRow[]
                 {opt.label}
               </button>
             ))}
+          </div>
+          <div className="flex items-center gap-1.5">
             <button
               type="button"
-              onClick={() => { setCompareMode(!compareMode); setCompareIds([]); }}
-              className={`ml-auto rounded px-2 py-0.5 text-[10px] font-medium transition-colors ${
+              onClick={() => { setCompareMode(!compareMode); setCompareIds([]); setBulkMode(false); setBulkIds([]); }}
+              className={`rounded px-2 py-0.5 text-[10px] font-medium transition-colors ${
                 compareMode ? "bg-indigo-600 text-white" : "bg-zinc-50 text-zinc-400 hover:bg-zinc-100"
               }`}
             >
               Compare
             </button>
-          </div>
-          <div className="flex items-center justify-between">
-            <span className="text-[10px] text-zinc-400">{filtered.length}/{records.length} prompts</span>
-            {compareMode && (
-              <span className="text-[10px] text-indigo-500">{compareIds.length}/2 selected</span>
-            )}
+            <button
+              type="button"
+              onClick={() => { setBulkMode(!bulkMode); setBulkIds([]); setCompareMode(false); setCompareIds([]); }}
+              className={`rounded px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                bulkMode ? "bg-orange-600 text-white" : "bg-zinc-50 text-zinc-400 hover:bg-zinc-100"
+              }`}
+            >
+              Select
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewTab(viewTab === "heatmap" ? "detail" : "heatmap")}
+              className={`rounded px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                viewTab === "heatmap" ? "bg-emerald-600 text-white" : "bg-zinc-50 text-zinc-400 hover:bg-zinc-100"
+              }`}
+            >
+              Heatmap
+            </button>
+            <span className="ml-auto text-[10px] text-zinc-400">{filtered.length}/{records.length}</span>
+            {compareMode && <span className="text-[10px] text-indigo-500">{compareIds.length}/2</span>}
           </div>
         </div>
+
+        {bulkMode && (
+          <BulkBar selectedIds={bulkIds} allTags={allTags} onAction={handleBulkAction} />
+        )}
 
         <nav className="flex-1 overflow-y-auto">
           {sorted.map((r) => {
             const p = coverage(r);
-            const active = !compareMode && r.id === selectedId;
-            const checked = compareIds.includes(r.id);
+            const active = !isMultiSelect && r.id === selectedId;
+            const checked = compareMode ? compareIds.includes(r.id) : bulkIds.includes(r.id);
             return (
               <div
                 key={r.id}
@@ -877,21 +1240,25 @@ export function Dashboard({ records, essayTask, essays }: { records: RecordRow[]
                   active
                     ? "bg-blue-50 border-l-2 border-l-blue-500"
                     : checked
-                      ? "bg-indigo-50 border-l-2 border-l-indigo-400"
+                      ? (compareMode ? "bg-indigo-50 border-l-2 border-l-indigo-400" : "bg-orange-50 border-l-2 border-l-orange-400")
                       : "hover:bg-zinc-50 border-l-2 border-l-transparent"
                 }`}
               >
-                {compareMode && (
+                {isMultiSelect && (
                   <input
                     type="checkbox"
                     checked={checked}
-                    onChange={() => handleCompareToggle(r.id)}
-                    className="shrink-0 h-3 w-3 accent-indigo-600"
+                    onChange={() => compareMode ? handleCompareToggle(r.id) : handleBulkToggle(r.id)}
+                    className={`shrink-0 h-3 w-3 ${compareMode ? "accent-indigo-600" : "accent-orange-600"}`}
                   />
                 )}
                 <button
                   type="button"
-                  onClick={() => compareMode ? handleCompareToggle(r.id) : setSelectedId(r.id)}
+                  onClick={() => {
+                    if (compareMode) handleCompareToggle(r.id);
+                    else if (bulkMode) handleBulkToggle(r.id);
+                    else setSelectedId(r.id);
+                  }}
                   className="flex flex-1 min-w-0 items-center gap-1.5"
                 >
                   <button
@@ -907,7 +1274,7 @@ export function Dashboard({ records, essayTask, essays }: { records: RecordRow[]
                   <TagBadge tag={r.prompt_tag} />
                   <div className="min-w-0 flex-1">
                     <span className="block truncate text-[11px] text-zinc-600">
-                      {r.parts_prompt?.slice(0, 50) ?? "—"}
+                      <HighlightText text={r.parts_prompt?.slice(0, 50) ?? "—"} query={searchQuery} />
                     </span>
                     {r.essay_id && essayMap.has(r.essay_id) && (
                       <span className="block truncate text-[9px] text-zinc-350 leading-tight">
@@ -915,10 +1282,11 @@ export function Dashboard({ records, essayTask, essays }: { records: RecordRow[]
                       </span>
                     )}
                   </div>
+                  {r.score && <span className="shrink-0 text-[9px] font-bold text-amber-500">{r.score}★</span>}
                   {r.notes && <span className="shrink-0 w-1.5 h-1.5 rounded-full bg-blue-400" title="Has note" />}
                   <ScorePill pct={p} />
                 </button>
-                {!compareMode && (
+                {!isMultiSelect && (
                   <button
                     type="button"
                     onClick={() => handleDelete(r.id)}
@@ -935,10 +1303,12 @@ export function Dashboard({ records, essayTask, essays }: { records: RecordRow[]
       </aside>
 
       {/* Main content */}
-      {compareMode && compareA && compareB ? (
+      {viewTab === "heatmap" ? (
+        <HeatmapView records={filtered} />
+      ) : compareMode && compareA && compareB ? (
         <CompareView a={compareA} b={compareB} essayTask={essayTask} essays={essays} />
       ) : selected ? (
-        <DetailView selected={selected} essayTask={essayTask} essays={essays} covered={covered} missing={missing} extra={extra} pct={pct} refresh={refresh} />
+        <DetailView selected={selected} essayTask={essayTask} essays={essays} covered={covered} missing={missing} extra={extra} pct={pct} refresh={refresh} onRerun={handleRerun} />
       ) : (
         <main className="flex flex-1 items-center justify-center text-sm text-zinc-400">
           {records.length === 0 ? "No prompts yet — click + New to start" : compareMode ? "Select 2 prompts to compare" : "Select a prompt"}

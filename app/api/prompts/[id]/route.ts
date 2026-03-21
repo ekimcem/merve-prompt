@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { deleteRecord, updateNotes, toggleStar } from "@/lib/db";
+import { deleteRecord, updateNotes, toggleStar, updateScore } from "@/lib/db";
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -30,6 +30,10 @@ export async function PATCH(req: Request, { params }: Ctx) {
 
   if (typeof body.starred === "boolean") {
     await toggleStar(numId, body.starred);
+  }
+
+  if (typeof body.score === "number" || body.score === null) {
+    await updateScore(numId, body.score);
   }
 
   return NextResponse.json({ ok: true });

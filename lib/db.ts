@@ -46,6 +46,7 @@ export async function ensureSchema() {
   await sql`ALTER TABLE records ADD COLUMN IF NOT EXISTS notes TEXT`;
   await sql`ALTER TABLE records ADD COLUMN IF NOT EXISTS starred BOOLEAN NOT NULL DEFAULT false`;
   await sql`ALTER TABLE records ADD COLUMN IF NOT EXISTS essay_id INTEGER REFERENCES essays(id) ON DELETE SET NULL`;
+  await sql`ALTER TABLE records ADD COLUMN IF NOT EXISTS score INTEGER`;
 }
 
 /* ---------- types ---------- */
@@ -67,6 +68,7 @@ export type RecordRow = {
   notes: string | null;
   starred: boolean;
   essay_id: number | null;
+  score: number | null;
 };
 
 export type EssayRow = {
@@ -92,7 +94,7 @@ export async function getAllRecords(): Promise<RecordRow[]> {
       id, created_at::text, parts_index, parts_prompt, prompt_tag, output,
       alignment_covered, alignment_missing, alignment_extra,
       alignment_count_covered, alignment_count_missing, alignment_count_extra,
-      alignment_error, notes, starred, essay_id
+      alignment_error, notes, starred, essay_id, score
     FROM records
     ORDER BY parts_index ASC, id ASC
   `;
@@ -154,9 +156,26 @@ export async function toggleStar(id: number, starred: boolean) {
   await sql`UPDATE records SET starred = ${starred} WHERE id = ${id}`;
 }
 
+export async function updateScore(id: number, score: number | null) {
+  await sql`UPDATE records SET score = ${score} WHERE id = ${id}`;
+}
+
 export async function deleteRecord(id: number): Promise<number> {
   const result = await sql`DELETE FROM records WHERE id = ${id}`;
   return result.count;
+}
+
+export async function bulkDelete(ids: number[]): Promise<number> {
+  const result = await sql`DELETE FROM records WHERE id = ANY(${ids})`;
+  return result.count;
+}
+
+export async function bulkUpdateTag(ids: number[], tag: string) {
+  await sql`UPDATE records SET prompt_tag = ${tag} WHERE id = ANY(${ids})`;
+}
+
+export async function bulkUpdateScore(ids: number[], score: number | null) {
+  await sql`UPDATE records SET score = ${score} WHERE id = ANY(${ids})`;
 }
 
 /* ---------- essays ---------- */
