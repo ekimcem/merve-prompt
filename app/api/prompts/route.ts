@@ -1,10 +1,11 @@
-import { getNextPartsIndex, getEssayTask, insertRecord, updateAlignment, updateAlignmentError } from "@/lib/db";
-import { runEval, runAlignment } from "@/lib/ai";
+import { getNextPartsIndex, getEssayTask, getTeacherReference, insertRecord, updateAlignment, updateAlignmentError, getEssayById } from "@/lib/db";
+import { runEvalWithEssay, runAlignmentWithRef } from "@/lib/ai";
 
 export async function POST(req: Request) {
   const body = await req.json();
   const prompt: string = body.prompt?.trim();
   const tag: string = body.tag?.trim() || "CUSTOM";
+  const essayId: number | null = body.essay_id ?? null;
 
   if (!prompt) {
     return Response.json({ error: "prompt is required" }, { status: 400 });
@@ -21,19 +22,36 @@ export async function POST(req: Request) {
         send("step", { step: "prepare", message: "Preparing prompt…" });
 
         const partsIndex = await getNextPartsIndex();
-        const task = getEssayTask();
-        const fullPrompt = `## Writing task (question)\n${task.question}\n\n## Student essay\n${task.answer}\n\n## Your task\n${prompt}`;
+
+        let question: string;
+        let answer: string;
+        let teacherFeedback: string | null = null;
+
+        if (essayId) {
+          const essay = await getEssayById(essayId);
+          if (!essay) throw new Error("Essay not found");
+          question = essay.question;
+          answer = essay.answer;
+          teacherFeedback = essay.teacher_feedback;
+        } else {
+          const task = getEssayTask();
+          question = task.question;
+          answer = task.answer;
+        }
+
+        const fullPrompt = `## Writing task (question)\n${question}\n\n## Student essay\n${answer}\n\n## Your task\n${prompt}`;
 
         send("step", { step: "eval", message: "Running essay evaluation (GPT-5 Mini)…" });
-        const aiOutput = await runEval(prompt);
+        const aiOutput = await runEvalWithEssay(prompt, question, answer);
 
         send("step", { step: "save", message: "Saving to database…" });
-        const id = await insertRecord(fullPrompt, aiOutput, partsIndex, prompt, tag.toUpperCase());
+        const id = await insertRecord(fullPrompt, aiOutput, partsIndex, prompt, tag.toUpperCase(), essayId);
 
         send("step", { step: "align", message: "Running teacher alignment…" });
         let coveragePct: number | null = null;
         try {
-          const result = await runAlignment(aiOutput);
+          const teacherRef = teacherFeedback ?? getTeacherReference();
+          const result = await runAlignmentWithRef(aiOutput, teacherRef);
           await updateAlignment(
             id,
             JSON.stringify(result.covered),

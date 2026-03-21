@@ -1,10 +1,6 @@
 import { generateText, Output } from "ai";
 import { openai } from "@ai-sdk/openai";
 import { z } from "zod";
-import { readFileSync } from "node:fs";
-import path from "node:path";
-
-const DATA_DIR = path.join(process.cwd(), "data");
 
 const ALIGNMENT_SYSTEM = `You compare AI-generated essay feedback to a teacher's reference feedback.
 
@@ -26,18 +22,8 @@ const AlignmentSchema = z.object({
 
 export type AlignmentResult = z.infer<typeof AlignmentSchema>;
 
-function getEssayTask() {
-  const raw = readFileSync(path.join(DATA_DIR, "essay-task.json"), "utf-8");
-  return JSON.parse(raw) as { question: string; answer: string };
-}
-
-function getTeacherReference() {
-  return readFileSync(path.join(DATA_DIR, "teacher-feedback-reference.md"), "utf-8");
-}
-
-export async function runEval(promptText: string): Promise<string> {
-  const task = getEssayTask();
-  const userMessage = `## Writing task (question)\n${task.question}\n\n## Student essay\n${task.answer}\n\n## Your task\n${promptText}`;
+export async function runEvalWithEssay(promptText: string, question: string, answer: string): Promise<string> {
+  const userMessage = `## Writing task (question)\n${question}\n\n## Student essay\n${answer}\n\n## Your task\n${promptText}`;
 
   const result = await generateText({
     model: openai("gpt-5-mini"),
@@ -47,8 +33,7 @@ export async function runEval(promptText: string): Promise<string> {
   return result.text;
 }
 
-export async function runAlignment(aiOutput: string): Promise<AlignmentResult> {
-  const teacherRef = getTeacherReference();
+export async function runAlignmentWithRef(aiOutput: string, teacherRef: string): Promise<AlignmentResult> {
   const userMessage = `## Teacher reference feedback (ground truth)\n${teacherRef}\n\n## AI feedback to score\n${aiOutput}`;
 
   const result = await generateText({

@@ -1,10 +1,10 @@
 "use client";
 
-import { useCallback, useMemo, useState, useTransition } from "react";
+import { useCallback, useMemo, useState, useTransition, useRef, useEffect } from "react";
 import { useRouter } from "next/navigation";
-import type { RecordRow, EssayTask } from "@/lib/db";
+import type { RecordRow, EssayTask, EssayRow } from "@/lib/db";
 
-type SortKey = "coverage" | "index" | "tag";
+type SortKey = "coverage" | "index" | "tag" | "starred";
 type TagFilter = string;
 
 function parseJsonArray(json: string | null): string[] {
@@ -83,12 +83,21 @@ function AlignmentList({ items, color }: { items: string[]; color: string }) {
   );
 }
 
+function StarIcon({ filled, className }: { filled: boolean; className?: string }) {
+  return (
+    <svg className={className} width="12" height="12" viewBox="0 0 24 24" fill={filled ? "currentColor" : "none"} stroke="currentColor" strokeWidth="2">
+      <path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" />
+    </svg>
+  );
+}
+
 /* ---------- sorting / filtering ---------- */
 
 const SORT_OPTIONS: { key: SortKey; label: string }[] = [
   { key: "coverage", label: "Coverage %" },
   { key: "index", label: "Prompt #" },
   { key: "tag", label: "Tag" },
+  { key: "starred", label: "★ First" },
 ];
 
 function collectTags(rows: RecordRow[]): string[] {
@@ -99,6 +108,12 @@ function collectTags(rows: RecordRow[]): string[] {
 
 function sortRecords(rows: RecordRow[], key: SortKey): RecordRow[] {
   return [...rows].sort((a, b) => {
+    if (key === "starred") {
+      const sa = a.starred ? 1 : 0;
+      const sb = b.starred ? 1 : 0;
+      if (sa !== sb) return sb - sa;
+      return (coverage(b) ?? -1) - (coverage(a) ?? -1);
+    }
     if (key === "coverage") return (coverage(b) ?? -1) - (coverage(a) ?? -1);
     if (key === "tag") {
       const ta = a.prompt_tag ?? "";
@@ -109,6 +124,65 @@ function sortRecords(rows: RecordRow[], key: SortKey): RecordRow[] {
   });
 }
 
+/* ---------- Inline Note Editor ---------- */
+
+function NoteEditor({ id, initial, onSave }: { id: number; initial: string | null; onSave: () => void }) {
+  const [editing, setEditing] = useState(false);
+  const [value, setValue] = useState(initial ?? "");
+  const ref = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    if (editing && ref.current) ref.current.focus();
+  }, [editing]);
+
+  const save = async () => {
+    setEditing(false);
+    const trimmed = value.trim() || null;
+    await fetch(`/api/prompts/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ notes: trimmed }),
+    });
+    onSave();
+  };
+
+  if (!editing) {
+    return (
+      <button
+        type="button"
+        onClick={() => { setValue(initial ?? ""); setEditing(true); }}
+        className="flex items-center gap-1 text-[10px] text-zinc-400 hover:text-blue-500 transition-colors"
+        title={initial || "Add note"}
+      >
+        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="shrink-0">
+          <path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7" />
+          <path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z" />
+        </svg>
+        {initial ? (
+          <span className="max-w-[160px] truncate">{initial}</span>
+        ) : (
+          <span className="italic">note</span>
+        )}
+      </button>
+    );
+  }
+
+  return (
+    <div className="flex items-start gap-1.5">
+      <textarea
+        ref={ref}
+        value={value}
+        onChange={(e) => setValue(e.target.value)}
+        onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); save(); } if (e.key === "Escape") setEditing(false); }}
+        rows={2}
+        className="flex-1 rounded border border-blue-300 px-2 py-1 text-[11px] leading-snug text-zinc-700 focus:outline-none focus:ring-1 focus:ring-blue-400 resize-none"
+      />
+      <button type="button" onClick={save} className="rounded bg-blue-600 px-2 py-1 text-[10px] text-white hover:bg-blue-700">Save</button>
+      <button type="button" onClick={() => setEditing(false)} className="rounded px-2 py-1 text-[10px] text-zinc-400 hover:text-zinc-600">Esc</button>
+    </div>
+  );
+}
+
 /* ---------- Add Prompt Modal ---------- */
 
 type PipelineStep = {
@@ -116,8 +190,6 @@ type PipelineStep = {
   message: string;
   status: "active" | "done" | "error";
 };
-
-const STEP_ORDER = ["prepare", "eval", "save", "align"];
 
 function StepIndicator({ steps }: { steps: PipelineStep[] }) {
   return (
@@ -140,9 +212,10 @@ function StepIndicator({ steps }: { steps: PipelineStep[] }) {
   );
 }
 
-function AddPromptModal({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
+function AddPromptModal({ essays, onClose, onDone }: { essays: EssayRow[]; onClose: () => void; onDone: () => void }) {
   const [prompt, setPrompt] = useState("");
   const [tag, setTag] = useState("CUSTOM");
+  const [essayId, setEssayId] = useState<number | "">(essays[0]?.id ?? "");
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [steps, setSteps] = useState<PipelineStep[]>([]);
@@ -158,7 +231,7 @@ function AddPromptModal({ onClose, onDone }: { onClose: () => void; onDone: () =
       const res = await fetch("/api/prompts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt, tag }),
+        body: JSON.stringify({ prompt, tag, essay_id: essayId || null }),
       });
 
       if (!res.ok) {
@@ -217,10 +290,7 @@ function AddPromptModal({ onClose, onDone }: { onClose: () => void; onDone: () =
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40" onClick={running ? undefined : onClose}>
-      <div
-        className="w-full max-w-xl rounded-xl bg-white shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
-      >
+      <div className="w-full max-w-xl rounded-xl bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between border-b border-zinc-200 px-5 py-3">
           <h3 className="text-sm font-bold">New Prompt</h3>
           {!running && (
@@ -229,32 +299,51 @@ function AddPromptModal({ onClose, onDone }: { onClose: () => void; onDone: () =
         </div>
 
         <div className="p-5 space-y-4">
-          <div>
-            <label className="block text-[10px] font-semibold uppercase tracking-wider text-zinc-400 mb-1">Tag</label>
-            <div className="flex items-center gap-1.5 flex-wrap">
-              {["CUSTOM", "PARTS", "RTRI"].map((t) => (
-                <button
-                  key={t}
-                  type="button"
-                  onClick={() => !running && setTag(t)}
-                  className={`rounded px-3 py-1 text-xs font-medium transition-colors ${
-                    tag === t ? "bg-zinc-800 text-white" : "bg-zinc-100 text-zinc-500 hover:bg-zinc-200"
-                  } ${running ? "opacity-50 cursor-not-allowed" : ""}`}
-                >
-                  {t}
-                </button>
-              ))}
-              <span className="text-[10px] text-zinc-300">or</span>
-              <input
-                type="text"
-                value={!["CUSTOM", "PARTS", "RTRI"].includes(tag) ? tag : ""}
-                onChange={(e) => setTag(e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, ""))}
-                onFocus={() => { if (["CUSTOM", "PARTS", "RTRI"].includes(tag)) setTag(""); }}
-                disabled={running}
-                placeholder="custom tag…"
-                className="w-28 rounded border border-zinc-200 px-2 py-1 text-xs text-zinc-700 placeholder-zinc-300 focus:border-blue-400 focus:outline-none disabled:opacity-50"
-              />
+          <div className="flex gap-4">
+            <div className="flex-1">
+              <label className="block text-[10px] font-semibold uppercase tracking-wider text-zinc-400 mb-1">Tag</label>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {["CUSTOM", "PARTS", "RTRI"].map((t) => (
+                  <button
+                    key={t}
+                    type="button"
+                    onClick={() => !running && setTag(t)}
+                    className={`rounded px-3 py-1 text-xs font-medium transition-colors ${
+                      tag === t ? "bg-zinc-800 text-white" : "bg-zinc-100 text-zinc-500 hover:bg-zinc-200"
+                    } ${running ? "opacity-50 cursor-not-allowed" : ""}`}
+                  >
+                    {t}
+                  </button>
+                ))}
+                <span className="text-[10px] text-zinc-300">or</span>
+                <input
+                  type="text"
+                  value={!["CUSTOM", "PARTS", "RTRI"].includes(tag) ? tag : ""}
+                  onChange={(e) => setTag(e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, ""))}
+                  onFocus={() => { if (["CUSTOM", "PARTS", "RTRI"].includes(tag)) setTag(""); }}
+                  disabled={running}
+                  placeholder="custom tag…"
+                  className="w-28 rounded border border-zinc-200 px-2 py-1 text-xs text-zinc-700 placeholder-zinc-300 focus:border-blue-400 focus:outline-none disabled:opacity-50"
+                />
+              </div>
             </div>
+
+            {essays.length > 0 && (
+              <div>
+                <label className="block text-[10px] font-semibold uppercase tracking-wider text-zinc-400 mb-1">Essay</label>
+                <select
+                  value={essayId}
+                  onChange={(e) => setEssayId(e.target.value ? Number(e.target.value) : "")}
+                  disabled={running}
+                  className="rounded border border-zinc-200 px-2 py-1 text-xs text-zinc-700 focus:border-blue-400 focus:outline-none disabled:opacity-50"
+                >
+                  <option value="">Default essay</option>
+                  {essays.map((e) => (
+                    <option key={e.id} value={e.id}>{e.title}</option>
+                  ))}
+                </select>
+              </div>
+            )}
           </div>
 
           <div>
@@ -286,14 +375,7 @@ function AddPromptModal({ onClose, onDone }: { onClose: () => void; onDone: () =
         </div>
 
         <div className="flex items-center justify-end gap-2 border-t border-zinc-200 px-5 py-3">
-          <button
-            type="button"
-            onClick={onClose}
-            disabled={running}
-            className="rounded px-3 py-1.5 text-xs text-zinc-500 hover:text-zinc-700 disabled:opacity-40"
-          >
-            Close
-          </button>
+          <button type="button" onClick={onClose} disabled={running} className="rounded px-3 py-1.5 text-xs text-zinc-500 hover:text-zinc-700 disabled:opacity-40">Close</button>
           <button
             type="button"
             onClick={submit}
@@ -308,22 +390,334 @@ function AddPromptModal({ onClose, onDone }: { onClose: () => void; onDone: () =
   );
 }
 
+/* ---------- Add Essay Modal ---------- */
+
+function AddEssayModal({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
+  const [title, setTitle] = useState("");
+  const [question, setQuestion] = useState("");
+  const [answer, setAnswer] = useState("");
+  const [feedback, setFeedback] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  const submit = async () => {
+    setSaving(true);
+    try {
+      const res = await fetch("/api/essays", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title, question, answer, teacher_feedback: feedback || null }),
+      });
+      if (!res.ok) throw new Error("Failed to save essay");
+      onDone();
+      onClose();
+    } catch {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40" onClick={onClose}>
+      <div className="w-full max-w-lg rounded-xl bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center justify-between border-b border-zinc-200 px-5 py-3">
+          <h3 className="text-sm font-bold">New Essay</h3>
+          <button type="button" onClick={onClose} className="text-zinc-400 hover:text-zinc-600 text-lg leading-none">&times;</button>
+        </div>
+        <div className="p-5 space-y-3">
+          <div>
+            <label className="block text-[10px] font-semibold uppercase tracking-wider text-zinc-400 mb-1">Title</label>
+            <input
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              className="w-full rounded border border-zinc-200 px-3 py-1.5 text-xs text-zinc-700 focus:border-blue-400 focus:outline-none"
+              placeholder="e.g. Friendship Essay"
+            />
+          </div>
+          <div>
+            <label className="block text-[10px] font-semibold uppercase tracking-wider text-zinc-400 mb-1">Question</label>
+            <textarea value={question} onChange={(e) => setQuestion(e.target.value)} rows={3} className="w-full rounded border border-zinc-200 px-3 py-1.5 text-xs text-zinc-700 focus:border-blue-400 focus:outline-none resize-y" />
+          </div>
+          <div>
+            <label className="block text-[10px] font-semibold uppercase tracking-wider text-zinc-400 mb-1">Student Answer</label>
+            <textarea value={answer} onChange={(e) => setAnswer(e.target.value)} rows={5} className="w-full rounded border border-zinc-200 px-3 py-1.5 text-xs text-zinc-700 focus:border-blue-400 focus:outline-none resize-y" />
+          </div>
+          <div>
+            <label className="block text-[10px] font-semibold uppercase tracking-wider text-zinc-400 mb-1">Teacher Feedback <span className="font-normal text-zinc-300">(optional)</span></label>
+            <textarea value={feedback} onChange={(e) => setFeedback(e.target.value)} rows={4} className="w-full rounded border border-zinc-200 px-3 py-1.5 text-xs text-zinc-700 focus:border-blue-400 focus:outline-none resize-y" />
+          </div>
+        </div>
+        <div className="flex items-center justify-end gap-2 border-t border-zinc-200 px-5 py-3">
+          <button type="button" onClick={onClose} className="rounded px-3 py-1.5 text-xs text-zinc-500 hover:text-zinc-700">Cancel</button>
+          <button
+            type="button"
+            onClick={submit}
+            disabled={saving || !title.trim() || !question.trim() || !answer.trim()}
+            className="rounded-lg bg-blue-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            {saving ? "Saving…" : "Save Essay"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ---------- Export Dropdown ---------- */
+
+function ExportButton({ tagFilter, starFilter }: { tagFilter: string; starFilter: boolean }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const handler = (e: MouseEvent) => { if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false); };
+    document.addEventListener("mousedown", handler);
+    return () => document.removeEventListener("mousedown", handler);
+  }, []);
+
+  const download = (format: string) => {
+    const params = new URLSearchParams({ format });
+    if (tagFilter !== "ALL") params.set("tag", tagFilter);
+    if (starFilter) params.set("starred", "true");
+    window.open(`/api/export?${params}`, "_blank");
+    setOpen(false);
+  };
+
+  return (
+    <div ref={ref} className="relative">
+      <button
+        type="button"
+        onClick={() => setOpen(!open)}
+        className="rounded-md bg-zinc-100 px-2 py-1 text-[10px] font-medium text-zinc-500 hover:bg-zinc-200 transition-colors"
+        title="Export"
+      >
+        ↓ Export
+      </button>
+      {open && (
+        <div className="absolute right-0 top-full mt-1 z-20 rounded-lg border border-zinc-200 bg-white shadow-lg py-1 w-28">
+          <button type="button" onClick={() => download("csv")} className="w-full px-3 py-1.5 text-left text-xs text-zinc-600 hover:bg-zinc-50">CSV</button>
+          <button type="button" onClick={() => download("json")} className="w-full px-3 py-1.5 text-left text-xs text-zinc-600 hover:bg-zinc-50">JSON</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ---------- Compare View ---------- */
+
+function CompareView({ a, b, essayTask, essays }: { a: RecordRow; b: RecordRow; essayTask: EssayTask; essays: EssayRow[] }) {
+  const pctA = coverage(a);
+  const pctB = coverage(b);
+
+  function Half({ r, pct }: { r: RecordRow; pct: number | null }) {
+    const cov = parseJsonArray(r.alignment_covered);
+    const mis = parseJsonArray(r.alignment_missing);
+    const ext = parseJsonArray(r.alignment_extra);
+    const essay = r.essay_id ? essays.find((e) => e.id === r.essay_id) : null;
+
+    return (
+      <div className="flex flex-1 flex-col overflow-hidden">
+        <div className="shrink-0 bg-zinc-50 px-4 py-2 border-b border-zinc-200 flex items-center gap-2">
+          <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+            #{r.parts_index ?? r.id}
+          </span>
+          <TagBadge tag={r.prompt_tag} />
+          <ScorePill pct={pct} />
+        </div>
+        <div className="flex-1 overflow-y-auto px-4 py-3 space-y-3">
+          <div>
+            <h4 className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-blue-500">Prompt</h4>
+            <p className="text-xs leading-relaxed text-zinc-700 whitespace-pre-wrap">{r.parts_prompt ?? "—"}</p>
+          </div>
+          <hr className="border-zinc-200" />
+          <div>
+            <h4 className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-400">AI Output</h4>
+            <p className="text-xs leading-relaxed text-zinc-600 whitespace-pre-wrap">{r.output}</p>
+          </div>
+          <hr className="border-zinc-200" />
+          <div>
+            <h4 className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-emerald-600">Covered ({cov.length})</h4>
+            <AlignmentList items={cov} color="bg-emerald-50 text-emerald-800" />
+          </div>
+          <div>
+            <h4 className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-red-500">Missing ({mis.length})</h4>
+            <AlignmentList items={mis} color="bg-red-50 text-red-800" />
+          </div>
+          <div>
+            <h4 className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-amber-500">Extra ({ext.length})</h4>
+            <AlignmentList items={ext} color="bg-amber-50 text-amber-800" />
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <main className="flex flex-1 flex-col overflow-hidden">
+      <header className="shrink-0 border-b border-zinc-200 bg-white px-6 py-3 flex items-center gap-4">
+        <h2 className="text-sm font-bold">Compare Mode</h2>
+        <div className="flex items-center gap-2 text-xs text-zinc-500">
+          <span>#{a.parts_index ?? a.id}</span>
+          <ScorePill pct={pctA} />
+          <span className="text-zinc-300">vs</span>
+          <span>#{b.parts_index ?? b.id}</span>
+          <ScorePill pct={pctB} />
+        </div>
+      </header>
+      <div className="flex flex-1 overflow-hidden divide-x divide-zinc-200">
+        <Half r={a} pct={pctA} />
+        <Half r={b} pct={pctB} />
+      </div>
+    </main>
+  );
+}
+
+/* ---------- Detail View ---------- */
+
+function DetailView({ selected, essayTask, essays, covered, missing, extra, pct, refresh }: {
+  selected: RecordRow;
+  essayTask: EssayTask;
+  essays: EssayRow[];
+  covered: string[];
+  missing: string[];
+  extra: string[];
+  pct: number | null;
+  refresh: () => void;
+}) {
+  const essay = selected.essay_id ? essays.find((e) => e.id === selected.essay_id) : null;
+  const question = essay?.question ?? essayTask.question;
+  const answer = essay?.answer ?? essayTask.answer;
+
+  const handleStar = async () => {
+    await fetch(`/api/prompts/${selected.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ starred: !selected.starred }),
+    });
+    refresh();
+  };
+
+  return (
+    <main className="flex flex-1 flex-col overflow-hidden">
+      <header className="flex shrink-0 items-center justify-between border-b border-zinc-200 bg-white px-6 py-3">
+        <div className="flex items-center gap-2">
+          <button type="button" onClick={handleStar} className={`transition-colors ${selected.starred ? "text-amber-400" : "text-zinc-300 hover:text-amber-400"}`}>
+            <StarIcon filled={selected.starred} className="w-4 h-4" />
+          </button>
+          <h2 className="text-sm font-bold">Variant #{selected.parts_index ?? selected.id}</h2>
+          <TagBadge tag={selected.prompt_tag} />
+          <span className="text-[10px] text-zinc-300">·</span>
+          <p className="text-[10px] text-zinc-400">{formatDate(selected.created_at)}</p>
+        </div>
+        <div className="flex items-center gap-2">
+          <Badge count={covered.length} color="bg-emerald-100 text-emerald-700" />
+          <Badge count={missing.length} color="bg-red-100 text-red-700" />
+          <Badge count={extra.length} color="bg-amber-100 text-amber-700" />
+          {pct !== null && (
+            <span className="ml-1 text-xs text-zinc-500">
+              Coverage <span className="font-bold">{pct}%</span>
+            </span>
+          )}
+        </div>
+      </header>
+
+      {/* Notes bar */}
+      <div className="shrink-0 border-b border-zinc-100 bg-zinc-50/50 px-6 py-1.5">
+        <NoteEditor id={selected.id} initial={selected.notes} onSave={refresh} />
+      </div>
+
+      <div className="flex flex-1 overflow-hidden divide-x divide-zinc-200">
+        {/* Left: Prompt + Essay */}
+        <div className="flex w-1/3 flex-col overflow-hidden">
+          <div className="shrink-0 bg-zinc-50 px-4 py-2 border-b border-zinc-200">
+            <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+              Prompt + Student Essay
+              {essay && <span className="ml-1 text-zinc-300">({essay.title})</span>}
+            </span>
+          </div>
+          <div className="flex-1 overflow-y-auto px-4 py-3 space-y-4">
+            <div>
+              <h4 className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-blue-500">Prompt</h4>
+              <p className="text-xs leading-relaxed text-zinc-700 whitespace-pre-wrap">{selected.parts_prompt ?? "—"}</p>
+            </div>
+            <hr className="border-zinc-200" />
+            <div>
+              <h4 className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-violet-500">Question</h4>
+              <p className="text-xs leading-relaxed text-zinc-600 whitespace-pre-wrap">{question}</p>
+            </div>
+            <div>
+              <h4 className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-violet-500">Student Essay</h4>
+              <p className="text-xs leading-relaxed text-zinc-600 whitespace-pre-wrap">{answer}</p>
+            </div>
+          </div>
+        </div>
+
+        {/* Center: AI Output */}
+        <div className="flex w-1/3 flex-col overflow-hidden">
+          <div className="shrink-0 bg-zinc-50 px-4 py-2 border-b border-zinc-200">
+            <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">AI Output</span>
+          </div>
+          <div className="flex-1 overflow-y-auto px-4 py-3">
+            <div className="text-xs leading-relaxed text-zinc-700 whitespace-pre-wrap">{selected.output}</div>
+          </div>
+        </div>
+
+        {/* Right: Teacher Alignment */}
+        <div className="flex w-1/3 flex-col overflow-hidden">
+          <div className="shrink-0 bg-zinc-50 px-4 py-2 border-b border-zinc-200">
+            <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">Teacher Alignment</span>
+          </div>
+          <div className="flex-1 overflow-y-auto px-4 py-3 space-y-4">
+            {selected.alignment_error ? (
+              <div className="rounded-md bg-red-50 p-3 text-xs text-red-700">{selected.alignment_error}</div>
+            ) : selected.alignment_covered !== null ? (
+              <>
+                <div>
+                  <h4 className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-emerald-600">Covered ({covered.length})</h4>
+                  <AlignmentList items={covered} color="bg-emerald-50 text-emerald-800" />
+                </div>
+                <div>
+                  <h4 className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-red-500">Missing ({missing.length})</h4>
+                  <AlignmentList items={missing} color="bg-red-50 text-red-800" />
+                </div>
+                <div>
+                  <h4 className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-amber-500">Extra ({extra.length})</h4>
+                  <AlignmentList items={extra} color="bg-amber-50 text-amber-800" />
+                </div>
+              </>
+            ) : (
+              <p className="text-xs text-zinc-400 italic py-4 text-center">Not aligned yet</p>
+            )}
+          </div>
+        </div>
+      </div>
+    </main>
+  );
+}
+
 /* ---------- Main Dashboard ---------- */
 
-export function Dashboard({ records, essayTask }: { records: RecordRow[]; essayTask: EssayTask }) {
+export function Dashboard({ records, essayTask, essays }: { records: RecordRow[]; essayTask: EssayTask; essays: EssayRow[] }) {
   const router = useRouter();
   const [selectedId, setSelectedId] = useState<number>(records[0]?.id ?? 0);
   const [sortKey, setSortKey] = useState<SortKey>("coverage");
   const [tagFilter, setTagFilter] = useState<TagFilter>("ALL");
+  const [starFilter, setStarFilter] = useState(false);
+  const [essayFilter, setEssayFilter] = useState<number | "" | "__none">(""); // "" = all
   const [showAdd, setShowAdd] = useState(false);
+  const [showAddEssay, setShowAddEssay] = useState(false);
+  const [compareMode, setCompareMode] = useState(false);
+  const [compareIds, setCompareIds] = useState<number[]>([]);
   const [, startTransition] = useTransition();
 
   const allTags = useMemo(() => collectTags(records), [records]);
 
   const filtered = useMemo(() => {
-    if (tagFilter === "ALL") return records;
-    return records.filter((r) => r.prompt_tag === tagFilter);
-  }, [records, tagFilter]);
+    let rows = records;
+    if (tagFilter !== "ALL") rows = rows.filter((r) => r.prompt_tag === tagFilter);
+    if (starFilter) rows = rows.filter((r) => r.starred);
+    if (essayFilter === "__none") rows = rows.filter((r) => !r.essay_id);
+    else if (essayFilter !== "") rows = rows.filter((r) => r.essay_id === essayFilter);
+    return rows;
+  }, [records, tagFilter, starFilter, essayFilter]);
 
   const sorted = useMemo(() => sortRecords(filtered, sortKey), [filtered, sortKey]);
   const selected = records.find((r) => r.id === selectedId);
@@ -346,30 +740,74 @@ export function Dashboard({ records, essayTask }: { records: RecordRow[]; essayT
     }
   }, [selectedId, records, refresh]);
 
+  const handleStar = useCallback(async (id: number, currentStarred: boolean) => {
+    await fetch(`/api/prompts/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ starred: !currentStarred }),
+    });
+    refresh();
+  }, [refresh]);
+
+  const handleCompareToggle = (id: number) => {
+    setCompareIds((prev) => {
+      if (prev.includes(id)) return prev.filter((x) => x !== id);
+      if (prev.length >= 2) return [prev[1], id];
+      return [...prev, id];
+    });
+  };
+
+  const compareA = compareMode && compareIds.length === 2 ? records.find((r) => r.id === compareIds[0]) : null;
+  const compareB = compareMode && compareIds.length === 2 ? records.find((r) => r.id === compareIds[1]) : null;
+
   return (
     <div className="flex h-screen overflow-hidden">
-      {showAdd && (
-        <AddPromptModal
-          onClose={() => setShowAdd(false)}
-          onDone={refresh}
-        />
-      )}
+      {showAdd && <AddPromptModal essays={essays} onClose={() => setShowAdd(false)} onDone={refresh} />}
+      {showAddEssay && <AddEssayModal onClose={() => setShowAddEssay(false)} onDone={refresh} />}
 
       {/* Sidebar */}
       <aside className="flex w-72 shrink-0 flex-col border-r border-zinc-200 bg-white">
         <div className="border-b border-zinc-200 px-4 py-3 space-y-2">
           <div className="flex items-center justify-between">
             <h1 className="text-sm font-bold tracking-tight">Essay Eval</h1>
+            <div className="flex items-center gap-1.5">
+              <ExportButton tagFilter={tagFilter} starFilter={starFilter} />
+              <button
+                type="button"
+                onClick={() => setShowAdd(true)}
+                className="rounded-md bg-blue-600 px-2.5 py-1 text-[10px] font-medium text-white hover:bg-blue-700 transition-colors"
+              >
+                + New
+              </button>
+            </div>
+          </div>
+
+          {/* Essay selector */}
+          <div className="flex items-center gap-1.5">
+            <select
+              value={essayFilter}
+              onChange={(e) => {
+                const v = e.target.value;
+                setEssayFilter(v === "__none" ? "__none" : v ? Number(v) : "");
+              }}
+              className="flex-1 rounded border border-zinc-200 px-2 py-1 text-[10px] text-zinc-600 focus:border-blue-400 focus:outline-none"
+            >
+              <option value="">All essays</option>
+              <option value="__none">No essay (legacy)</option>
+              {essays.map((e) => (
+                <option key={e.id} value={e.id}>{e.title}</option>
+              ))}
+            </select>
             <button
               type="button"
-              onClick={() => setShowAdd(true)}
-              className="rounded-md bg-blue-600 px-2.5 py-1 text-[10px] font-medium text-white hover:bg-blue-700 transition-colors"
+              onClick={() => setShowAddEssay(true)}
+              className="rounded bg-zinc-100 px-2 py-1 text-[10px] text-zinc-500 hover:bg-zinc-200 transition-colors shrink-0"
             >
-              + New
+              + Essay
             </button>
           </div>
 
-          {/* Tag filter */}
+          {/* Tag filter + starred */}
           <div className="flex gap-1 flex-wrap">
             {["ALL", ...allTags].map((t) => (
               <button
@@ -377,17 +815,24 @@ export function Dashboard({ records, essayTask }: { records: RecordRow[]; essayT
                 type="button"
                 onClick={() => setTagFilter(t)}
                 className={`rounded px-2 py-0.5 text-[10px] font-medium transition-colors ${
-                  tagFilter === t
-                    ? "bg-zinc-800 text-white"
-                    : "bg-zinc-100 text-zinc-500 hover:bg-zinc-200"
+                  tagFilter === t ? "bg-zinc-800 text-white" : "bg-zinc-100 text-zinc-500 hover:bg-zinc-200"
                 }`}
               >
                 {t}
               </button>
             ))}
+            <button
+              type="button"
+              onClick={() => setStarFilter(!starFilter)}
+              className={`rounded px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                starFilter ? "bg-amber-400 text-amber-900" : "bg-zinc-100 text-zinc-500 hover:bg-zinc-200"
+              }`}
+            >
+              ★
+            </button>
           </div>
 
-          {/* Sort */}
+          {/* Sort + compare toggle */}
           <div className="flex gap-1">
             {SORT_OPTIONS.map((opt) => (
               <button
@@ -395,36 +840,66 @@ export function Dashboard({ records, essayTask }: { records: RecordRow[]; essayT
                 type="button"
                 onClick={() => setSortKey(opt.key)}
                 className={`rounded px-2 py-0.5 text-[10px] font-medium transition-colors ${
-                  sortKey === opt.key
-                    ? "bg-zinc-600 text-white"
-                    : "bg-zinc-50 text-zinc-400 hover:bg-zinc-100"
+                  sortKey === opt.key ? "bg-zinc-600 text-white" : "bg-zinc-50 text-zinc-400 hover:bg-zinc-100"
                 }`}
               >
                 {opt.label}
               </button>
             ))}
-            <span className="ml-auto text-[10px] text-zinc-400 self-center">{filtered.length}/{records.length}</span>
+            <button
+              type="button"
+              onClick={() => { setCompareMode(!compareMode); setCompareIds([]); }}
+              className={`ml-auto rounded px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                compareMode ? "bg-indigo-600 text-white" : "bg-zinc-50 text-zinc-400 hover:bg-zinc-100"
+              }`}
+            >
+              Compare
+            </button>
+          </div>
+          <div className="flex items-center justify-between">
+            <span className="text-[10px] text-zinc-400">{filtered.length}/{records.length} prompts</span>
+            {compareMode && (
+              <span className="text-[10px] text-indigo-500">{compareIds.length}/2 selected</span>
+            )}
           </div>
         </div>
 
         <nav className="flex-1 overflow-y-auto">
           {sorted.map((r) => {
             const p = coverage(r);
-            const active = r.id === selectedId;
+            const active = !compareMode && r.id === selectedId;
+            const checked = compareIds.includes(r.id);
             return (
               <div
                 key={r.id}
                 className={`group flex w-full items-center gap-1.5 border-b border-zinc-100 px-3 py-2 text-left transition-colors ${
                   active
                     ? "bg-blue-50 border-l-2 border-l-blue-500"
-                    : "hover:bg-zinc-50 border-l-2 border-l-transparent"
+                    : checked
+                      ? "bg-indigo-50 border-l-2 border-l-indigo-400"
+                      : "hover:bg-zinc-50 border-l-2 border-l-transparent"
                 }`}
               >
+                {compareMode && (
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={() => handleCompareToggle(r.id)}
+                    className="shrink-0 h-3 w-3 accent-indigo-600"
+                  />
+                )}
                 <button
                   type="button"
-                  onClick={() => setSelectedId(r.id)}
+                  onClick={() => compareMode ? handleCompareToggle(r.id) : setSelectedId(r.id)}
                   className="flex flex-1 min-w-0 items-center gap-1.5"
                 >
+                  <button
+                    type="button"
+                    onClick={(e) => { e.stopPropagation(); handleStar(r.id, r.starred); }}
+                    className={`shrink-0 transition-colors ${r.starred ? "text-amber-400" : "text-zinc-200 hover:text-amber-300"}`}
+                  >
+                    <StarIcon filled={r.starred} />
+                  </button>
                   <span className="shrink-0 w-5 text-center text-[10px] font-mono font-bold text-zinc-400">
                     {r.parts_index ?? r.id}
                   </span>
@@ -432,16 +907,19 @@ export function Dashboard({ records, essayTask }: { records: RecordRow[]; essayT
                   <span className="min-w-0 flex-1 truncate text-[11px] text-zinc-600">
                     {r.parts_prompt?.slice(0, 50) ?? "—"}
                   </span>
+                  {r.notes && <span className="shrink-0 w-1.5 h-1.5 rounded-full bg-blue-400" title="Has note" />}
                   <ScorePill pct={p} />
                 </button>
-                <button
-                  type="button"
-                  onClick={() => handleDelete(r.id)}
-                  className="shrink-0 opacity-0 group-hover:opacity-100 text-zinc-300 hover:text-red-500 text-xs transition-opacity px-0.5"
-                  title="Delete"
-                >
-                  &times;
-                </button>
+                {!compareMode && (
+                  <button
+                    type="button"
+                    onClick={() => handleDelete(r.id)}
+                    className="shrink-0 opacity-0 group-hover:opacity-100 text-zinc-300 hover:text-red-500 text-xs transition-opacity px-0.5"
+                    title="Delete"
+                  >
+                    &times;
+                  </button>
+                )}
               </div>
             );
           })}
@@ -449,95 +927,13 @@ export function Dashboard({ records, essayTask }: { records: RecordRow[]; essayT
       </aside>
 
       {/* Main content */}
-      {selected ? (
-        <main className="flex flex-1 flex-col overflow-hidden">
-          <header className="flex shrink-0 items-center justify-between border-b border-zinc-200 bg-white px-6 py-3">
-            <div className="flex items-center gap-2">
-              <h2 className="text-sm font-bold">Variant #{selected.parts_index ?? selected.id}</h2>
-              <TagBadge tag={selected.prompt_tag} />
-              <span className="text-[10px] text-zinc-300">·</span>
-              <p className="text-[10px] text-zinc-400">{formatDate(selected.created_at)}</p>
-            </div>
-            <div className="flex items-center gap-2">
-              <Badge count={covered.length} color="bg-emerald-100 text-emerald-700" />
-              <Badge count={missing.length} color="bg-red-100 text-red-700" />
-              <Badge count={extra.length} color="bg-amber-100 text-amber-700" />
-              {pct !== null && (
-                <span className="ml-1 text-xs text-zinc-500">
-                  Coverage <span className="font-bold">{pct}%</span>
-                </span>
-              )}
-            </div>
-          </header>
-
-          <div className="flex flex-1 overflow-hidden divide-x divide-zinc-200">
-            {/* Left: Prompt + Essay */}
-            <div className="flex w-1/3 flex-col overflow-hidden">
-              <div className="shrink-0 bg-zinc-50 px-4 py-2 border-b border-zinc-200">
-                <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
-                  Prompt + Student Essay
-                </span>
-              </div>
-              <div className="flex-1 overflow-y-auto px-4 py-3 space-y-4">
-                <div>
-                  <h4 className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-blue-500">Prompt</h4>
-                  <p className="text-xs leading-relaxed text-zinc-700 whitespace-pre-wrap">{selected.parts_prompt ?? "—"}</p>
-                </div>
-                <hr className="border-zinc-200" />
-                <div>
-                  <h4 className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-violet-500">Question</h4>
-                  <p className="text-xs leading-relaxed text-zinc-600 whitespace-pre-wrap">{essayTask.question}</p>
-                </div>
-                <div>
-                  <h4 className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-violet-500">Student Essay</h4>
-                  <p className="text-xs leading-relaxed text-zinc-600 whitespace-pre-wrap">{essayTask.answer}</p>
-                </div>
-              </div>
-            </div>
-
-            {/* Center: AI Output */}
-            <div className="flex w-1/3 flex-col overflow-hidden">
-              <div className="shrink-0 bg-zinc-50 px-4 py-2 border-b border-zinc-200">
-                <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">AI Output</span>
-              </div>
-              <div className="flex-1 overflow-y-auto px-4 py-3">
-                <div className="text-xs leading-relaxed text-zinc-700 whitespace-pre-wrap">{selected.output}</div>
-              </div>
-            </div>
-
-            {/* Right: Teacher Alignment */}
-            <div className="flex w-1/3 flex-col overflow-hidden">
-              <div className="shrink-0 bg-zinc-50 px-4 py-2 border-b border-zinc-200">
-                <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">Teacher Alignment</span>
-              </div>
-              <div className="flex-1 overflow-y-auto px-4 py-3 space-y-4">
-                {selected.alignment_error ? (
-                  <div className="rounded-md bg-red-50 p-3 text-xs text-red-700">{selected.alignment_error}</div>
-                ) : selected.alignment_covered !== null ? (
-                  <>
-                    <div>
-                      <h4 className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-emerald-600">Covered ({covered.length})</h4>
-                      <AlignmentList items={covered} color="bg-emerald-50 text-emerald-800" />
-                    </div>
-                    <div>
-                      <h4 className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-red-500">Missing ({missing.length})</h4>
-                      <AlignmentList items={missing} color="bg-red-50 text-red-800" />
-                    </div>
-                    <div>
-                      <h4 className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-amber-500">Extra ({extra.length})</h4>
-                      <AlignmentList items={extra} color="bg-amber-50 text-amber-800" />
-                    </div>
-                  </>
-                ) : (
-                  <p className="text-xs text-zinc-400 italic py-4 text-center">Not aligned yet</p>
-                )}
-              </div>
-            </div>
-          </div>
-        </main>
+      {compareMode && compareA && compareB ? (
+        <CompareView a={compareA} b={compareB} essayTask={essayTask} essays={essays} />
+      ) : selected ? (
+        <DetailView selected={selected} essayTask={essayTask} essays={essays} covered={covered} missing={missing} extra={extra} pct={pct} refresh={refresh} />
       ) : (
         <main className="flex flex-1 items-center justify-center text-sm text-zinc-400">
-          {records.length === 0 ? "No prompts yet — click + New to start" : "Select a prompt"}
+          {records.length === 0 ? "No prompts yet — click + New to start" : compareMode ? "Select 2 prompts to compare" : "Select a prompt"}
         </main>
       )}
     </div>
