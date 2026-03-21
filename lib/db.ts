@@ -22,6 +22,11 @@ let _db: Database.Database | null = null;
 
 function getDb() {
   if (!_db) {
+    console.log("[db] CWD:", process.cwd());
+    console.log("[db] DATA_DIR:", DATA_DIR);
+    console.log("[db] DB_PATH:", DB_PATH);
+    console.log("[db] DB exists:", existsSync(DB_PATH));
+    console.log("[db] schema exists:", existsSync(path.join(DATA_DIR, "schema.sql")));
     ensureDb(DB_PATH);
     _db = new Database(DB_PATH);
     _db.pragma("journal_mode = WAL");
